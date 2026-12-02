@@ -1,0 +1,652 @@
+package com.omnitrack.app.data.repository
+
+import com.omnitrack.app.data.db.dao.BookEntryDao
+import com.omnitrack.app.data.db.dao.BookQuoteDao
+import com.omnitrack.app.data.db.dao.CategoryDao
+import com.omnitrack.app.data.db.dao.ComicIssueDao
+import com.omnitrack.app.data.db.dao.EpisodeProgressDao
+import com.omnitrack.app.data.db.dao.FanficChapterDao
+import com.omnitrack.app.data.db.dao.GameEntryDao
+import com.omnitrack.app.data.db.dao.LibraryGroupDao
+import com.omnitrack.app.data.db.dao.MediaDao
+import com.omnitrack.app.data.db.dao.SeasonMetaDao
+import com.omnitrack.app.data.db.dao.SyncQueueDao
+import com.omnitrack.app.data.db.dao.VnRouteDao
+import com.omnitrack.app.data.db.dto.MediaCardSummary
+import com.omnitrack.app.data.db.entity.BookEntryEntity
+import com.omnitrack.app.data.db.entity.BookQuoteEntity
+import com.omnitrack.app.data.db.entity.CategoryEntity
+import com.omnitrack.app.data.db.entity.ComicIssueEntity
+import com.omnitrack.app.data.db.entity.EpisodeProgressEntity
+import com.omnitrack.app.data.db.entity.FanficChapterEntity
+import com.omnitrack.app.data.db.entity.GameEntryEntity
+import com.omnitrack.app.data.db.entity.LibraryGroupEntity
+import com.omnitrack.app.data.db.entity.LibraryGroupItemEntity
+import com.omnitrack.app.data.db.entity.MediaItemEntity
+import com.omnitrack.app.data.db.entity.SeasonMetaEntity
+import com.omnitrack.app.data.db.entity.SyncQueueEntity
+import com.omnitrack.app.data.db.entity.VnRouteEntity
+import com.omnitrack.app.data.model.MediaType
+import com.omnitrack.app.data.model.TrackingStatus
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+
+class MediaRepository(
+    private val mediaDao: MediaDao,
+    private val categoryDao: CategoryDao,
+    private val syncQueueDao: SyncQueueDao? = null,
+    private val episodeProgressDao: EpisodeProgressDao? = null,
+    private val vnRouteDao: VnRouteDao? = null,
+    private val gameEntryDao: GameEntryDao? = null,
+    private val bookEntryDao: BookEntryDao? = null,
+    private val bookQuoteDao: BookQuoteDao? = null,
+    private val comicIssueDao: ComicIssueDao? = null,
+    private val fanficChapterDao: FanficChapterDao? = null,
+    private val seasonMetaDao: SeasonMetaDao? = null,
+    private val libraryGroupDao: LibraryGroupDao? = null
+) {
+    fun getFanficChapters(mediaId: Long): Flow<List<FanficChapterEntity>> =
+        (fanficChapterDao?.getChaptersForMedia(mediaId) ?: emptyFlow()).distinctUntilChanged()
+
+    suspend fun getFanficChaptersOnce(mediaId: Long): List<FanficChapterEntity> =
+        fanficChapterDao?.getChaptersForMediaOnce(mediaId) ?: emptyList()
+
+    suspend fun insertFanficChapter(chapter: FanficChapterEntity): Long? =
+        fanficChapterDao?.insertChapter(chapter)
+
+    suspend fun insertFanficChapters(chapters: List<FanficChapterEntity>) {
+        if (chapters.isNotEmpty()) fanficChapterDao?.insertChapters(chapters)
+    }
+
+    suspend fun updateFanficChapter(chapter: FanficChapterEntity) {
+        fanficChapterDao?.updateChapter(chapter)
+    }
+
+    suspend fun deleteFanficChapterById(chapterId: Long) {
+        fanficChapterDao?.deleteChapterById(chapterId)
+    }
+
+    suspend fun upsertFanficChaptersPreservingReadState(
+        mediaId: Long,
+        incomingChapters: List<FanficChapterEntity>
+    ) {
+        val dao = fanficChapterDao ?: return
+        if (mediaId <= 0L || incomingChapters.isEmpty()) return
+        val existing = dao.getChaptersForMediaOnce(mediaId)
+        val byUrl = existing.filter { !it.chapterUrl.isNullOrBlank() }.associateBy { it.chapterUrl!!.trim() }
+        val byKey = existing.associateBy { it.category to it.chapterNumber }
+
+        val merged = incomingChapters.mapIndexed { idx, inc ->
+            val old = inc.chapterUrl?.trim()?.let { byUrl[it] } ?: byKey[inc.category to inc.chapterNumber]
+            inc.copy(
+                id = old?.id ?: 0L,
+                mediaId = mediaId,
+                isRead = old?.isRead ?: inc.isRead,
+                readAtMs = old?.readAtMs ?: inc.readAtMs,
+                userRating = old?.userRating ?: inc.userRating,
+                userNote = old?.userNote ?: inc.userNote,
+                isBookmarked = old?.isBookmarked ?: inc.isBookmarked,
+                sortOrder = if (inc.sortOrder != 0) inc.sortOrder else idx
+            )
+        }
+        dao.deleteChaptersForMedia(mediaId)
+        dao.insertChapters(merged)
+    }
+    fun getComicIssues(mediaId: Long): Flow<List<ComicIssueEntity>> =
+        (comicIssueDao?.getIssuesForMedia(mediaId) ?: emptyFlow()).distinctUntilChanged()
+
+    suspend fun getComicIssuesOnce(mediaId: Long): List<ComicIssueEntity> =
+        comicIssueDao?.getIssuesForMediaOnce(mediaId) ?: emptyList()
+
+    suspend fun insertComicIssue(issue: ComicIssueEntity): Long? = comicIssueDao?.insertIssue(issue)
+
+    suspend fun insertComicIssues(issues: List<ComicIssueEntity>) {
+        if (issues.isNotEmpty()) comicIssueDao?.insertIssues(issues)
+    }
+
+    suspend fun updateComicIssue(issue: ComicIssueEntity) {
+        comicIssueDao?.updateIssue(issue)
+    }
+
+    suspend fun deleteComicIssueById(issueId: Long) {
+        comicIssueDao?.deleteIssueById(issueId)
+    }
+    fun getBookEntries(mediaId: Long): Flow<List<BookEntryEntity>> =
+        (bookEntryDao?.getEntriesForMedia(mediaId) ?: emptyFlow()).distinctUntilChanged()
+
+    suspend fun getBookEntriesOnce(mediaId: Long): List<BookEntryEntity> =
+        bookEntryDao?.getEntriesForMediaOnce(mediaId) ?: emptyList()
+
+    suspend fun insertBookEntry(entry: BookEntryEntity): Long? = bookEntryDao?.insertEntry(entry)
+
+    suspend fun insertBookEntries(entries: List<BookEntryEntity>) {
+        if (entries.isNotEmpty()) bookEntryDao?.insertEntries(entries)
+    }
+
+    suspend fun updateBookEntry(entry: BookEntryEntity) {
+        bookEntryDao?.updateEntry(entry)
+    }
+
+    suspend fun deleteBookEntryById(entryId: Long) {
+        bookEntryDao?.deleteEntryById(entryId)
+    }
+
+    fun getBookQuotes(mediaId: Long): Flow<List<BookQuoteEntity>> =
+        (bookQuoteDao?.getQuotesForMedia(mediaId) ?: emptyFlow()).distinctUntilChanged()
+
+    suspend fun getBookQuotesOnce(mediaId: Long): List<BookQuoteEntity> =
+        bookQuoteDao?.getQuotesForMediaOnce(mediaId) ?: emptyList()
+
+    suspend fun insertBookQuote(quote: BookQuoteEntity): Long? = bookQuoteDao?.insertQuote(quote)
+
+    suspend fun insertBookQuotes(quotes: List<BookQuoteEntity>) {
+        if (quotes.isNotEmpty()) bookQuoteDao?.insertQuotes(quotes)
+    }
+
+    suspend fun updateBookQuote(quote: BookQuoteEntity) {
+        bookQuoteDao?.updateQuote(quote)
+    }
+
+    suspend fun deleteBookQuoteById(quoteId: Long) {
+        bookQuoteDao?.deleteQuoteById(quoteId)
+    }
+    fun getGameEntries(mediaId: Long): Flow<List<GameEntryEntity>> =
+        (gameEntryDao?.getEntriesForMedia(mediaId) ?: emptyFlow()).distinctUntilChanged()
+
+    suspend fun getGameEntriesOnce(mediaId: Long): List<GameEntryEntity> =
+        gameEntryDao?.getEntriesForMediaOnce(mediaId) ?: emptyList()
+
+    suspend fun insertGameEntry(entry: GameEntryEntity): Long? = gameEntryDao?.insertEntry(entry)
+
+    suspend fun insertGameEntries(entries: List<GameEntryEntity>) {
+        if (entries.isNotEmpty()) gameEntryDao?.insertEntries(entries)
+    }
+
+    suspend fun updateGameEntry(entry: GameEntryEntity) {
+        gameEntryDao?.updateEntry(entry)
+    }
+
+    suspend fun deleteGameEntryById(entryId: Long) {
+        gameEntryDao?.deleteEntryById(entryId)
+    }
+
+    fun getVnRoutes(mediaId: Long): Flow<List<VnRouteEntity>> =
+        (vnRouteDao?.getRoutesForMedia(mediaId) ?: emptyFlow()).distinctUntilChanged()
+
+    suspend fun getVnRoutesOnce(mediaId: Long): List<VnRouteEntity> =
+        vnRouteDao?.getRoutesForMediaOnce(mediaId) ?: emptyList()
+
+    suspend fun insertVnRoute(route: VnRouteEntity): Long? = vnRouteDao?.insertRoute(route)
+
+    suspend fun insertVnRoutes(routes: List<VnRouteEntity>) {
+        if (routes.isNotEmpty()) vnRouteDao?.insertRoutes(routes)
+    }
+
+    suspend fun updateVnRoute(route: VnRouteEntity) {
+        vnRouteDao?.updateRoute(route)
+    }
+
+    suspend fun deleteVnRouteById(routeId: Long) {
+        vnRouteDao?.deleteRouteById(routeId)
+    }
+    fun getEpisodeProgress(mediaId: Long): Flow<List<EpisodeProgressEntity>> =
+        (episodeProgressDao?.getProgressForMedia(mediaId) ?: emptyFlow()).distinctUntilChanged()
+
+    suspend fun getEpisodeProgressOnce(mediaId: Long): List<EpisodeProgressEntity> =
+        episodeProgressDao?.getAllProgressForMediaOnce(mediaId) ?: emptyList()
+
+    /**
+     * Merges watched episode pairs into Room without clearing existing local watched states or metadata.
+     */
+    suspend fun markEpisodesWatchedAdditive(mediaId: Long, episodes: List<Pair<Int, Int>>) {
+        if (episodeProgressDao == null || mediaId <= 0L || episodes.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val existingMap = episodeProgressDao.getAllProgressForMediaOnce(mediaId)
+            .associateBy { it.seasonNumber to it.episodeNumber }
+        val toUpsert = episodes.distinct().mapNotNull { (s, e) ->
+            val existing = existingMap[s to e]
+            if (existing?.isWatched == true) {
+                null
+            } else {
+                EpisodeProgressEntity(
+                    mediaId = mediaId,
+                    seasonNumber = s,
+                    episodeNumber = e,
+                    isWatched = true,
+                    watchedAtMs = existing?.watchedAtMs ?: now,
+                    userRating = existing?.userRating,
+                    userNote = existing?.userNote,
+                    isBookmarked = existing?.isBookmarked ?: false,
+                    customLabel = existing?.customLabel
+                )
+            }
+        }
+        if (toUpsert.isNotEmpty()) {
+            episodeProgressDao.insertOrUpdateAll(toUpsert)
+        }
+    }
+
+    suspend fun findLinkedChildren(parentId: Long): List<MediaItemEntity> =
+        if (parentId <= 0L) emptyList() else mediaDao.findLinkedChildren(parentId)
+
+    suspend fun updateLinkedParent(id: Long, parentId: Long?, seasonNumber: Int?) {
+        if (id > 0L) mediaDao.updateLinkedParent(id, parentId, seasonNumber)
+    }
+
+    fun observeSeasonMeta(mediaId: Long): Flow<List<SeasonMetaEntity>> =
+        (seasonMetaDao?.observeForMedia(mediaId) ?: emptyFlow()).distinctUntilChanged()
+
+    suspend fun upsertSeasonMeta(mediaId: Long, seasonNumber: Int, rating: Float?, note: String?) {
+        if (seasonMetaDao == null || mediaId <= 0L) return
+        val normalizedNote = note?.trim()?.takeIf { it.isNotBlank() }
+        seasonMetaDao.upsert(
+            SeasonMetaEntity(
+                mediaId = mediaId,
+                seasonNumber = seasonNumber,
+                userRating = rating,
+                userNote = normalizedNote,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        )
+    }
+
+    fun observeCrossMediumEditions(groupId: String?): Flow<List<MediaItemEntity>> =
+        if (groupId.isNullOrBlank()) emptyFlow() else mediaDao.observeByCrossMediumGroup(groupId).distinctUntilChanged()
+
+    suspend fun linkCrossMediumEditions(primaryId: Long, targetId: Long): String? {
+        if (primaryId <= 0L || targetId <= 0L || primaryId == targetId) return null
+        val a = mediaDao.getMediaByIdOnce(primaryId) ?: return null
+        val b = mediaDao.getMediaByIdOnce(targetId) ?: return null
+        val existingGroup = a.crossMediumGroupId?.takeIf { it.isNotBlank() }
+            ?: b.crossMediumGroupId?.takeIf { it.isNotBlank() }
+        val groupId = existingGroup ?: "grp_${minOf(a.id, b.id)}_${System.currentTimeMillis()}"
+        if (a.crossMediumGroupId != groupId) {
+            mediaDao.updateCrossMediumGroupId(a.id, groupId)
+        }
+        val oldBGroup = b.crossMediumGroupId?.takeIf { it.isNotBlank() && it != groupId }
+        if (oldBGroup != null) {
+            val siblings = mediaDao.getByCrossMediumGroupOnce(oldBGroup)
+            siblings.forEach { s -> mediaDao.updateCrossMediumGroupId(s.id, groupId) }
+        } else {
+            mediaDao.updateCrossMediumGroupId(b.id, groupId)
+        }
+        return groupId
+    }
+
+    suspend fun unlinkCrossMediumEdition(itemId: Long) {
+        if (itemId <= 0L) return
+        val item = mediaDao.getMediaByIdOnce(itemId) ?: return
+        val groupId = item.crossMediumGroupId?.takeIf { it.isNotBlank() } ?: return
+        mediaDao.updateCrossMediumGroupId(itemId, null)
+        val remaining = mediaDao.getByCrossMediumGroupOnce(groupId)
+        if (remaining.size <= 1) {
+            remaining.forEach { r -> mediaDao.updateCrossMediumGroupId(r.id, null) }
+        }
+    }
+
+    suspend fun findMediaByAnilistIds(ids: List<Long>): List<MediaItemEntity> =
+        if (ids.isEmpty()) emptyList() else mediaDao.findByAnilistIds(ids.distinct())
+
+    suspend fun findMediaByMalIds(ids: List<Long>): List<MediaItemEntity> =
+        if (ids.isEmpty()) emptyList() else mediaDao.findByMalIds(ids.distinct())
+
+    fun getWatchedTimestampsSince(sinceMs: Long): Flow<List<Long>> =
+        (episodeProgressDao?.getWatchedTimestampsSince(sinceMs) ?: emptyFlow()).distinctUntilChanged()
+
+    suspend fun setEpisodeWatched(mediaId: Long, seasonNumber: Int, episodeNumber: Int, isWatched: Boolean) {
+        if (episodeProgressDao == null) return
+        val existing = episodeProgressDao.getEpisodeProgressOnce(mediaId, seasonNumber, episodeNumber)
+        val entity = EpisodeProgressEntity(
+            mediaId = mediaId,
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+            isWatched = isWatched,
+            watchedAtMs = if (isWatched) (existing?.watchedAtMs ?: System.currentTimeMillis()) else null,
+            userRating = existing?.userRating,
+            userNote = existing?.userNote,
+            isBookmarked = existing?.isBookmarked ?: false,
+            customLabel = existing?.customLabel
+        )
+        episodeProgressDao.insertOrUpdate(entity)
+    }
+
+    suspend fun setMultipleEpisodesWatched(mediaId: Long, episodes: List<Pair<Int, Int>>, isWatched: Boolean) {
+        if (episodeProgressDao == null) return
+        val now = System.currentTimeMillis()
+        val existingMap = episodeProgressDao.getAllProgressForMediaOnce(mediaId)
+            .associateBy { it.seasonNumber to it.episodeNumber }
+        val list = episodes.map { (s, e) ->
+            val existing = existingMap[s to e]
+            EpisodeProgressEntity(
+                mediaId = mediaId,
+                seasonNumber = s,
+                episodeNumber = e,
+                isWatched = isWatched,
+                watchedAtMs = if (isWatched) (existing?.watchedAtMs ?: now) else null,
+                userRating = existing?.userRating,
+                userNote = existing?.userNote,
+                isBookmarked = existing?.isBookmarked ?: false,
+                customLabel = existing?.customLabel
+            )
+        }
+        episodeProgressDao.insertOrUpdateAll(list)
+    }
+
+    suspend fun updateEpisodeMetadata(
+        mediaId: Long,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        userRating: Float?,
+        userNote: String?,
+        isBookmarked: Boolean,
+        customLabel: String?
+    ) {
+        if (episodeProgressDao == null || mediaId <= 0L) return
+        val existing = episodeProgressDao.getEpisodeProgressOnce(mediaId, seasonNumber, episodeNumber)
+        val entity = EpisodeProgressEntity(
+            mediaId = mediaId,
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+            isWatched = existing?.isWatched ?: false,
+            watchedAtMs = existing?.watchedAtMs,
+            userRating = userRating,
+            userNote = userNote?.trim()?.takeIf { it.isNotBlank() },
+            isBookmarked = isBookmarked,
+            customLabel = customLabel?.trim()?.takeIf { it.isNotBlank() }
+        )
+        episodeProgressDao.insertOrUpdate(entity)
+    }
+    fun getAllMedia(): Flow<List<MediaItemEntity>> = mediaDao.getAllMedia().distinctUntilChanged()
+
+    fun getAllMediaSummaries(): Flow<List<MediaCardSummary>> = mediaDao.getAllMediaSummaries().distinctUntilChanged()
+
+    fun getMediaById(id: Long): Flow<MediaItemEntity?> = mediaDao.getMediaById(id).distinctUntilChanged()
+
+    suspend fun getMediaByIdOnce(id: Long): MediaItemEntity? = mediaDao.getMediaByIdOnce(id)
+
+    suspend fun deleteMediaById(id: Long) = mediaDao.deleteMediaById(id)
+
+    suspend fun deletePendingSyncTasksFor(mediaId: Long, trackerType: String) {
+        syncQueueDao?.deletePendingFor(mediaId, trackerType)
+    }
+
+    fun getFilteredMedia(type: MediaType, status: TrackingStatus): Flow<List<MediaItemEntity>> =
+        (if (type == MediaType.ALL && status == TrackingStatus.ALL) {
+            mediaDao.getAllMedia()
+        } else {
+            mediaDao.getFilteredMedia(type, status)
+        }).distinctUntilChanged()
+
+    fun searchMedia(query: String): Flow<List<MediaItemEntity>> = mediaDao.searchMedia(query).distinctUntilChanged()
+
+    suspend fun findExistingMedia(
+        anilistId: Long? = null,
+        malId: Long? = null,
+        tmdbId: Long? = null,
+        vndbId: String? = null,
+        igdbId: Long? = null,
+        steamAppId: Long? = null,
+        openLibraryId: String? = null,
+        hardcoverId: String? = null,
+        isbn: String? = null,
+        comicVineId: Long? = null,
+        metronId: Long? = null,
+        fanficWorkId: String? = null,
+        fanficSourceUrl: String? = null,
+        title: String? = null,
+        mediaType: MediaType? = null
+    ): MediaItemEntity? {
+        if (!fanficWorkId.isNullOrBlank()) {
+            val found = mediaDao.findByFanficWorkId(fanficWorkId.trim())
+            if (found != null) return found
+        }
+        if (!fanficSourceUrl.isNullOrBlank()) {
+            val found = mediaDao.findByFanficUrl(fanficSourceUrl.trim())
+            if (found != null) return found
+        }
+        if (!vndbId.isNullOrBlank()) {
+            val found = mediaDao.findByVndbId(vndbId.trim())
+            if (found != null) return found
+        }
+        if (mediaType == MediaType.COMIC) {
+            if (comicVineId != null && comicVineId > 0) {
+                val found = mediaDao.findByComicVineId(comicVineId, MediaType.COMIC)
+                if (found != null) return found
+            }
+            if (metronId != null && metronId > 0) {
+                val found = mediaDao.findByMetronId(metronId, MediaType.COMIC)
+                if (found != null) return found
+            }
+        }
+        if (mediaType == MediaType.BOOK) {
+            if (!hardcoverId.isNullOrBlank()) {
+                val found = mediaDao.findByHardcoverId(hardcoverId.trim(), MediaType.BOOK)
+                if (found != null) return found
+            }
+            if (!openLibraryId.isNullOrBlank()) {
+                val found = mediaDao.findByOpenLibraryId(openLibraryId.trim(), MediaType.BOOK)
+                if (found != null) return found
+            }
+            if (!isbn.isNullOrBlank()) {
+                val found = mediaDao.findByIsbn(isbn.trim(), MediaType.BOOK)
+                if (found != null) return found
+            }
+        }
+        if (igdbId != null && igdbId > 0 && mediaType == MediaType.GAME) {
+            val found = mediaDao.findByIgdbId(igdbId, MediaType.GAME)
+            if (found != null) return found
+        }
+        if (steamAppId != null && steamAppId > 0 && mediaType == MediaType.GAME) {
+            val found = mediaDao.findBySteamAppId(steamAppId, MediaType.GAME)
+            if (found != null) return found
+        }
+        if (anilistId != null && anilistId > 0) {
+            val found = mediaDao.findByAnilistId(anilistId)
+            if (found != null) return found
+        }
+        if (malId != null && malId > 0) {
+            val found = mediaDao.findByMalId(malId)
+            if (found != null) return found
+        }
+        if (tmdbId != null && tmdbId > 0) {
+            val found = mediaDao.findByTmdbId(tmdbId)
+            if (found != null) return found
+        }
+        if (!title.isNullOrBlank() && mediaType != null) {
+            val found = mediaDao.findByTitleAndType(title.trim(), mediaType)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    fun getVisibleCategories(): Flow<List<CategoryEntity>> = categoryDao.getVisibleCategories().distinctUntilChanged()
+
+    fun getAllCategories(): Flow<List<CategoryEntity>> = categoryDao.getAllCategories().distinctUntilChanged()
+
+    suspend fun insertMedia(item: MediaItemEntity): Long = mediaDao.insertMedia(item)
+
+    suspend fun insertAllMedia(items: List<MediaItemEntity>) = mediaDao.insertAll(items)
+
+    suspend fun updateMedia(item: MediaItemEntity) = mediaDao.updateMedia(item)
+
+    suspend fun updateProgress(id: Long, progress: Double) = mediaDao.updateProgress(id, progress)
+
+    suspend fun updateCover(id: Long, coverUrl: String) = mediaDao.updateCover(id, coverUrl)
+
+    suspend fun updateBanner(id: Long, bannerUrl: String?) = mediaDao.updateBanner(id, bannerUrl)
+
+    suspend fun updateCustomCover(id: Long, path: String?) = mediaDao.updateCustomCoverPath(id, path)
+
+    suspend fun updateCustomBanner(id: Long, path: String?) = mediaDao.updateCustomBannerPath(id, path)
+
+    suspend fun updateArtworkRole(id: Long, role: String) = mediaDao.updateArtworkRole(id, role)
+
+    suspend fun updateBannerFraming(id: Long, focalX: Float, focalY: Float, zoom: Float) =
+        mediaDao.updateBannerFraming(id, focalX, focalY, zoom)
+
+    suspend fun updateEnrichment(id: Long, clearart: String?, score: Float?, imdb: Float?, rt: Int?, meta: Int?, trakt: Int? = null, audience: Int? = null) =
+        mediaDao.updateEnrichment(id, clearart, score, imdb, rt, meta, trakt, audience)
+
+    suspend fun deleteMedia(item: MediaItemEntity) = mediaDao.deleteMedia(item)
+
+    suspend fun insertCategory(category: CategoryEntity): Long = categoryDao.insertCategory(category)
+
+    suspend fun insertAllCategories(categories: List<CategoryEntity>) = categoryDao.insertAll(categories)
+
+    suspend fun updateCategory(category: CategoryEntity) = categoryDao.updateCategory(category)
+
+    suspend fun deleteCategory(category: CategoryEntity) = categoryDao.deleteCategory(category)
+
+    fun getPendingSyncTasks(): Flow<List<SyncQueueEntity>> = syncQueueDao?.getPendingTasks() ?: emptyFlow()
+
+    suspend fun getPendingSyncTasksSnapshot(): List<SyncQueueEntity> = syncQueueDao?.getPendingTasksSnapshot() ?: emptyList()
+
+    suspend fun enqueueSyncTask(task: SyncQueueEntity): Long? = syncQueueDao?.enqueue(task)
+
+    suspend fun deleteSyncTask(id: Long) = syncQueueDao?.deleteTask(id)
+
+    suspend fun incrementSyncTaskRetryCount(id: Long) = syncQueueDao?.incrementRetryCount(id)
+
+    suspend fun deleteAllSyncTasksForTracker(trackerType: String) = syncQueueDao?.deleteAllForTracker(trackerType)
+
+    suspend fun getAllEpisodeProgressOnce(mediaId: Long): List<EpisodeProgressEntity> =
+        episodeProgressDao?.getAllProgressForMediaOnce(mediaId) ?: emptyList()
+
+    suspend fun clearSyncQueue() = syncQueueDao?.clearQueue()
+
+    // Library Groups (Room v27 multi-group membership)
+    fun getAllLibraryGroups(): Flow<List<LibraryGroupEntity>> =
+        (libraryGroupDao?.getAllGroups() ?: emptyFlow()).distinctUntilChanged()
+
+    suspend fun getAllLibraryGroupsOnce(): List<LibraryGroupEntity> =
+        libraryGroupDao?.getAllGroupsOnce() ?: emptyList()
+
+    fun observeLibraryGroupById(groupId: Long): Flow<LibraryGroupEntity?> =
+        (libraryGroupDao?.observeGroupById(groupId) ?: emptyFlow()).distinctUntilChanged()
+
+    fun getAllLibraryGroupMemberships(): Flow<List<LibraryGroupItemEntity>> =
+        (libraryGroupDao?.getAllMemberships() ?: emptyFlow()).distinctUntilChanged()
+
+    fun observeMembershipsForGroup(groupId: Long): Flow<List<LibraryGroupItemEntity>> =
+        (libraryGroupDao?.observeMembershipsForGroup(groupId) ?: emptyFlow()).distinctUntilChanged()
+
+    fun observeGroupMembershipForMedia(mediaId: Long): Flow<LibraryGroupItemEntity?> =
+        (libraryGroupDao?.observeMembershipForMedia(mediaId) ?: emptyFlow()).distinctUntilChanged()
+
+    suspend fun createLibraryGroup(name: String): Long? {
+        val clean = name.trim()
+        if (clean.isBlank()) return null
+        val now = System.currentTimeMillis()
+        return libraryGroupDao?.insertGroup(LibraryGroupEntity(name = clean, createdAtMs = now, updatedAtMs = now))
+    }
+
+    suspend fun renameLibraryGroup(groupId: Long, newName: String) {
+        val clean = newName.trim()
+        if (clean.isNotBlank()) libraryGroupDao?.renameGroup(groupId, clean)
+    }
+
+    suspend fun deleteLibraryGroup(groupId: Long) {
+        libraryGroupDao?.deleteGroupById(groupId)
+    }
+
+    suspend fun assignMediaToLibraryGroup(mediaId: Long, groupId: Long?) {
+        if (mediaId <= 0L) return
+        val dao = libraryGroupDao ?: return
+        if (groupId == null || groupId <= 0L) {
+            dao.removeMediaFromGroup(mediaId)
+        } else {
+            dao.assignMediaIdsToGroup(groupId, listOf(mediaId))
+        }
+    }
+
+    suspend fun assignMediaListToLibraryGroup(mediaIds: List<Long>, groupId: Long?) {
+        val validIds = mediaIds.filter { it > 0L }.distinct()
+        if (validIds.isEmpty()) return
+        val dao = libraryGroupDao ?: return
+        if (groupId == null || groupId <= 0L) {
+            dao.removeMediaIdsFromGroups(validIds)
+        } else {
+            dao.assignMediaIdsToGroup(groupId, validIds)
+        }
+    }
+
+    suspend fun setLibraryGroupsForMedia(mediaId: Long, groupIds: Set<Long>) {
+        if (mediaId <= 0L) return
+        libraryGroupDao?.setGroupsForMedia(mediaId, groupIds)
+    }
+
+    suspend fun updateBatchMediaGroups(
+        mediaIds: List<Long>,
+        addGroupIds: Set<Long>,
+        removeGroupIds: Set<Long>
+    ) {
+        libraryGroupDao?.updateGroupsForMediaList(mediaIds, addGroupIds, removeGroupIds)
+    }
+
+    suspend fun removeMediaFromSpecificGroup(groupId: Long, mediaId: Long) {
+        if (groupId <= 0L || mediaId <= 0L) return
+        val dao = libraryGroupDao ?: return
+        dao.removeMediaFromSpecificGroup(groupId, mediaId)
+        dao.touchGroup(groupId)
+    }
+
+    suspend fun removeMediaListFromSpecificGroup(groupId: Long, mediaIds: List<Long>) {
+        val cleanIds = mediaIds.filter { it > 0L }.distinct()
+        if (groupId <= 0L || cleanIds.isEmpty()) return
+        val dao = libraryGroupDao ?: return
+        dao.removeMediaIdsFromSpecificGroup(groupId, cleanIds)
+        dao.touchGroup(groupId)
+    }
+
+    suspend fun reorderLibraryGroupMembers(groupId: Long, orderedMediaIds: List<Long>) {
+        if (groupId <= 0L || orderedMediaIds.isEmpty()) return
+        libraryGroupDao?.reorderGroupMembers(groupId, orderedMediaIds)
+    }
+
+    /**
+     * Saves a parsed fanfiction work into the library or merges its metadata + chapters
+     * with an existing matched entry (deduped by workId, canonical URL, or title).
+     * Returns (savedEntity, wasNewlyCreated).
+     */
+    suspend fun saveOrUpdateFanficWork(
+        work: com.omnitrack.app.data.fanfic.FanficParsedWork,
+        initialStatus: TrackingStatus = TrackingStatus.PLAN_TO_TRACK,
+        targetMediaType: MediaType = MediaType.FANFICTION,
+        forceTargetMediaType: Boolean = false
+    ): Pair<MediaItemEntity, Boolean> {
+        val existing = findExistingMedia(
+            fanficWorkId = work.workId,
+            fanficSourceUrl = work.canonicalUrl,
+            title = work.title,
+            mediaType = targetMediaType
+        )
+        return if (existing != null) {
+            val merged = work.toMediaItemEntity(
+                status = existing.status,
+                existing = existing,
+                targetMediaType = if (forceTargetMediaType) targetMediaType else existing.mediaType,
+                forceTargetMediaType = forceTargetMediaType
+            )
+            updateMedia(merged)
+            val chaps = work.toChapterEntities(existing.id)
+            if (chaps.isNotEmpty()) {
+                upsertFanficChaptersPreservingReadState(existing.id, chaps)
+            }
+            merged to false
+        } else {
+            val draft = work.toMediaItemEntity(
+                status = initialStatus,
+                existing = null,
+                targetMediaType = targetMediaType
+            )
+            val newId = insertMedia(draft)
+            val saved = draft.copy(id = newId)
+            val chaps = work.toChapterEntities(newId)
+            if (chaps.isNotEmpty()) {
+                upsertFanficChaptersPreservingReadState(newId, chaps)
+            }
+            saved to true
+        }
+    }
+}

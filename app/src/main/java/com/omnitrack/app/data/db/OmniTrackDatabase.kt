@@ -1,0 +1,442 @@
+package com.omnitrack.app.data.db
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.omnitrack.app.data.db.dao.BookEntryDao
+import com.omnitrack.app.data.db.dao.BookQuoteDao
+import com.omnitrack.app.data.db.dao.CategoryDao
+import com.omnitrack.app.data.db.dao.ComicIssueDao
+import com.omnitrack.app.data.db.dao.EpisodeProgressDao
+import com.omnitrack.app.data.db.dao.FanficChapterDao
+import com.omnitrack.app.data.db.dao.GameEntryDao
+import com.omnitrack.app.data.db.dao.LibraryGroupDao
+import com.omnitrack.app.data.db.dao.MediaDao
+import com.omnitrack.app.data.db.dao.SeasonMetaDao
+import com.omnitrack.app.data.db.dao.SyncQueueDao
+import com.omnitrack.app.data.db.dao.VnRouteDao
+import com.omnitrack.app.data.db.entity.BookEntryEntity
+import com.omnitrack.app.data.db.entity.BookQuoteEntity
+import com.omnitrack.app.data.db.entity.CategoryEntity
+import com.omnitrack.app.data.db.entity.ComicIssueEntity
+import com.omnitrack.app.data.db.entity.EpisodeProgressEntity
+import com.omnitrack.app.data.db.entity.FanficChapterEntity
+import com.omnitrack.app.data.db.entity.GameEntryEntity
+import com.omnitrack.app.data.db.entity.LibraryGroupEntity
+import com.omnitrack.app.data.db.entity.LibraryGroupItemEntity
+import com.omnitrack.app.data.db.entity.MediaItemEntity
+import com.omnitrack.app.data.db.entity.SeasonMetaEntity
+import com.omnitrack.app.data.db.entity.SyncQueueEntity
+import com.omnitrack.app.data.db.entity.VnRouteEntity
+
+@Database(
+    entities = [
+        MediaItemEntity::class,
+        CategoryEntity::class,
+        SyncQueueEntity::class,
+        EpisodeProgressEntity::class,
+        VnRouteEntity::class,
+        GameEntryEntity::class,
+        BookEntryEntity::class,
+        BookQuoteEntity::class,
+        ComicIssueEntity::class,
+        FanficChapterEntity::class,
+        SeasonMetaEntity::class,
+        LibraryGroupEntity::class,
+        LibraryGroupItemEntity::class
+    ],
+    version = 27,
+    exportSchema = false
+)
+@TypeConverters(Converters::class)
+abstract class OmniTrackDatabase : RoomDatabase() {
+
+    abstract fun mediaDao(): MediaDao
+    abstract fun categoryDao(): CategoryDao
+    abstract fun syncQueueDao(): SyncQueueDao
+    abstract fun episodeProgressDao(): EpisodeProgressDao
+    abstract fun vnRouteDao(): VnRouteDao
+    abstract fun gameEntryDao(): GameEntryDao
+    abstract fun bookEntryDao(): BookEntryDao
+    abstract fun bookQuoteDao(): BookQuoteDao
+    abstract fun comicIssueDao(): ComicIssueDao
+    abstract fun fanficChapterDao(): FanficChapterDao
+    abstract fun seasonMetaDao(): SeasonMetaDao
+    abstract fun libraryGroupDao(): LibraryGroupDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: OmniTrackDatabase? = null
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN playtimeHours REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN steamAchievementsUnlocked INTEGER")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN steamAchievementsTotal INTEGER")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN platforms TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN trackerProgressOverrides TEXT")
+            }
+        }
+
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN traktScore INTEGER")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN audienceScore INTEGER")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN releaseYear TEXT")
+            }
+        }
+
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS episode_progress (
+                        mediaId INTEGER NOT NULL,
+                        seasonNumber INTEGER NOT NULL,
+                        episodeNumber INTEGER NOT NULL,
+                        isWatched INTEGER NOT NULL DEFAULT 0,
+                        watchedAtMs INTEGER,
+                        PRIMARY KEY (mediaId, seasonNumber, episodeNumber)
+                    )
+                """.trimIndent())
+            }
+        }
+
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN imdbId TEXT")
+            }
+        }
+
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN originCountry TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN mangadexId TEXT")
+            }
+        }
+
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE episode_progress ADD COLUMN userRating REAL")
+                db.execSQL("ALTER TABLE episode_progress ADD COLUMN userNote TEXT")
+                db.execSQL("ALTER TABLE episode_progress ADD COLUMN isBookmarked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE episode_progress ADD COLUMN customLabel TEXT")
+            }
+        }
+
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS vn_routes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        mediaId INTEGER NOT NULL,
+                        routeName TEXT NOT NULL,
+                        routeType TEXT NOT NULL DEFAULT 'HEROINE',
+                        characterId TEXT,
+                        characterImageUrl TEXT,
+                        isCompleted INTEGER NOT NULL DEFAULT 0,
+                        completedAtMs INTEGER,
+                        userRating REAL,
+                        userNote TEXT,
+                        isBookmarked INTEGER NOT NULL DEFAULT 0,
+                        isSpoiler INTEGER NOT NULL DEFAULT 0,
+                        sortOrder INTEGER NOT NULL DEFAULT 0
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_vn_routes_mediaId ON vn_routes(mediaId)")
+            }
+        }
+
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN steamAppId INTEGER")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN gameCompletionTier TEXT")
+                db.execSQL("UPDATE media_items SET steamAppId = igdbId, igdbId = NULL WHERE mediaType = 'GAME' AND igdbId IS NOT NULL AND steamAppId IS NULL")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS game_entries (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        mediaId INTEGER NOT NULL,
+                        entryName TEXT NOT NULL,
+                        entryType TEXT NOT NULL DEFAULT 'PLAYTHROUGH',
+                        igdbExpansionId INTEGER,
+                        coverUrl TEXT,
+                        platform TEXT,
+                        completionTier TEXT NOT NULL DEFAULT 'NONE',
+                        difficulty TEXT,
+                        hoursSpent REAL,
+                        startedAtMs INTEGER,
+                        completedAtMs INTEGER,
+                        isCompleted INTEGER NOT NULL DEFAULT 0,
+                        userRating REAL,
+                        userNote TEXT,
+                        isBookmarked INTEGER NOT NULL DEFAULT 0,
+                        sortOrder INTEGER NOT NULL DEFAULT 0
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_game_entries_mediaId ON game_entries(mediaId)")
+            }
+        }
+
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN openLibraryId TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN isbn TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN bookAuthor TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN bookFormat TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN bookTrackingMode TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN bookAudioMinutes INTEGER")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN bookTotalAudioMinutes INTEGER")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN bookTranslator TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN bookEditionLabel TEXT")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS book_entries (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        mediaId INTEGER NOT NULL,
+                        entryName TEXT NOT NULL,
+                        entryType TEXT NOT NULL DEFAULT 'BOOK_PART',
+                        pagesOrLines INTEGER,
+                        translator TEXT,
+                        editionLabel TEXT,
+                        isCompleted INTEGER NOT NULL DEFAULT 0,
+                        completedAtMs INTEGER,
+                        userRating REAL,
+                        userNote TEXT,
+                        isBookmarked INTEGER NOT NULL DEFAULT 0,
+                        sortOrder INTEGER NOT NULL DEFAULT 0
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_book_entries_mediaId ON book_entries(mediaId)")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS book_quotes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        mediaId INTEGER NOT NULL,
+                        quoteText TEXT NOT NULL,
+                        locationRef TEXT,
+                        personalNote TEXT,
+                        isFavorite INTEGER NOT NULL DEFAULT 0,
+                        createdAtMs INTEGER NOT NULL DEFAULT 0
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_book_quotes_mediaId ON book_quotes(mediaId)")
+            }
+        }
+
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN excludedArtSources TEXT")
+            }
+        }
+
+        val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN comicVineId INTEGER")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN metronId INTEGER")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN comicPublisher TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN comicFormat TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN comicTrackingMode TEXT")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS comic_issues (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        mediaId INTEGER NOT NULL,
+                        issueNumber TEXT NOT NULL,
+                        issueTitle TEXT,
+                        entryType TEXT NOT NULL DEFAULT 'ISSUE',
+                        storyArc TEXT,
+                        coverUrl TEXT,
+                        storeDate TEXT,
+                        coverDate TEXT,
+                        isRead INTEGER NOT NULL DEFAULT 0,
+                        readAtMs INTEGER,
+                        userRating REAL,
+                        userNote TEXT,
+                        isBookmarked INTEGER NOT NULL DEFAULT 0,
+                        sortOrder INTEGER NOT NULL DEFAULT 0
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_comic_issues_mediaId ON comic_issues(mediaId)")
+            }
+        }
+
+        val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN isCustomEntry INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN bannerFocalX REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN bannerFocalY REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN bannerZoom REAL NOT NULL DEFAULT 1.0")
+            }
+        }
+
+        val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN personalNotes TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN startedAtMs INTEGER")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN finishedAtMs INTEGER")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN volumesProgress INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN rewatchCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN anilistCustomLists TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN anilistHiddenFromStatus INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN malPriority INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN malTags TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN malRewatching INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN bangumiTags TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN matchedTrackerMetaJson TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN trackerOverridesJson TEXT")
+            }
+        }
+
+        val MIGRATION_20_21 = object : Migration(20, 21) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN fanficSourceSite TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN fanficSourceUrl TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN fanficWorkId TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN fanficPrimaryFandom TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN fanficWordCount INTEGER")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN fanficRating TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN fanficWorkStatus TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN fanficIsCrossover INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN fanficTagsSearch TEXT")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN fanficMetaJson TEXT")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS fanfic_chapters (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        mediaId INTEGER NOT NULL,
+                        chapterNumber INTEGER NOT NULL,
+                        title TEXT NOT NULL,
+                        category TEXT NOT NULL DEFAULT 'MAIN',
+                        sourceSite TEXT NOT NULL DEFAULT 'AO3',
+                        chapterUrl TEXT,
+                        wordCount INTEGER,
+                        publishedDate TEXT,
+                        isRead INTEGER NOT NULL DEFAULT 0,
+                        readAtMs INTEGER,
+                        userRating REAL,
+                        userNote TEXT,
+                        isBookmarked INTEGER NOT NULL DEFAULT 0,
+                        sortOrder INTEGER NOT NULL DEFAULT 0
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_fanfic_chapters_mediaId ON fanfic_chapters(mediaId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_fanfic_chapters_category ON fanfic_chapters(category)")
+            }
+        }
+
+        val MIGRATION_21_22 = object : Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE vn_routes ADD COLUMN playtimeHours REAL")
+            }
+        }
+
+        val MIGRATION_22_23 = object : Migration(22, 23) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE vn_routes ADD COLUMN imageFocalX REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE vn_routes ADD COLUMN imageFocalY REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE vn_routes ADD COLUMN imageZoom REAL NOT NULL DEFAULT 1.0")
+            }
+        }
+
+        val MIGRATION_23_24 = object : Migration(23, 24) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN linkedParentMediaId INTEGER")
+                db.execSQL("ALTER TABLE media_items ADD COLUMN linkedSeasonNumber INTEGER")
+            }
+        }
+
+        val MIGRATION_24_25 = object : Migration(24, 25) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_items ADD COLUMN crossMediumGroupId TEXT")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_media_items_crossMediumGroupId ON media_items(crossMediumGroupId)")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS season_meta (
+                        mediaId INTEGER NOT NULL,
+                        seasonNumber INTEGER NOT NULL,
+                        userRating REAL,
+                        userNote TEXT,
+                        updatedAtMs INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY (mediaId, seasonNumber)
+                    )
+                """.trimIndent())
+            }
+        }
+
+        val MIGRATION_25_26 = object : Migration(25, 26) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS library_groups (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        updatedAtMs INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS library_group_items (
+                        mediaId INTEGER NOT NULL,
+                        groupId INTEGER NOT NULL,
+                        sortOrder INTEGER NOT NULL,
+                        addedAtMs INTEGER NOT NULL,
+                        PRIMARY KEY(mediaId),
+                        FOREIGN KEY(groupId) REFERENCES library_groups(id) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(mediaId) REFERENCES media_items(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_library_group_items_groupId_sortOrder ON library_group_items(groupId, sortOrder)")
+            }
+        }
+
+        val MIGRATION_26_27 = object : Migration(26, 27) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS library_group_items_new (
+                        mediaId INTEGER NOT NULL,
+                        groupId INTEGER NOT NULL,
+                        sortOrder INTEGER NOT NULL,
+                        addedAtMs INTEGER NOT NULL,
+                        PRIMARY KEY(groupId, mediaId),
+                        FOREIGN KEY(groupId) REFERENCES library_groups(id) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(mediaId) REFERENCES media_items(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    INSERT OR IGNORE INTO library_group_items_new (mediaId, groupId, sortOrder, addedAtMs)
+                    SELECT mediaId, groupId, sortOrder, addedAtMs FROM library_group_items
+                """.trimIndent())
+                db.execSQL("DROP TABLE IF EXISTS library_group_items")
+                db.execSQL("ALTER TABLE library_group_items_new RENAME TO library_group_items")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_library_group_items_groupId_sortOrder ON library_group_items(groupId, sortOrder)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_library_group_items_mediaId ON library_group_items(mediaId)")
+            }
+        }
+
+        fun getDatabase(context: Context): OmniTrackDatabase {
+            return INSTANCE ?: synchronized(this) {
+                val instance = Room.databaseBuilder(
+                    context.applicationContext,
+                    OmniTrackDatabase::class.java,
+                    "omnitrack.db"
+                )
+                    .addMigrations(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27)
+                    .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
+                    .addCallback(object : RoomDatabase.Callback() {
+                        override fun onOpen(db: SupportSQLiteDatabase) {
+                            super.onOpen(db)
+                            try {
+                                db.query("PRAGMA foreign_keys = ON").close()
+                                db.query("PRAGMA journal_mode = WAL").close()
+                                db.query("PRAGMA synchronous = NORMAL").close()
+                                db.query("PRAGMA cache_size = -32000").close()
+                                db.query("PRAGMA temp_store = MEMORY").close()
+                                db.query("PRAGMA mmap_size = 268435456").close()
+                            } catch (_: Exception) {}
+                        }
+                    })
+                    .fallbackToDestructiveMigration()
+                    .build()
+                INSTANCE = instance
+                instance
+            }
+        }
+    }
+}

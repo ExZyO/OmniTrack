@@ -1,0 +1,1749 @@
+package com.omnitrack.app.ui.screens.home
+
+import android.content.res.Configuration
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import coil3.compose.AsyncImage
+import com.omnitrack.app.OmniTrackApplication
+import com.omnitrack.app.data.artwork.LosslessCoverMapper
+import com.omnitrack.app.data.db.dto.MediaCardSummary
+import com.omnitrack.app.data.model.MediaType
+import com.omnitrack.app.data.model.TrackingStatus
+import com.omnitrack.app.data.preferences.LibraryDisplayMode
+import com.omnitrack.app.data.preferences.LibrarySortOption
+import com.omnitrack.app.data.preferences.PosterCardStyle
+import com.omnitrack.app.data.preferences.PreferenceManager
+import com.omnitrack.app.data.preferences.TriStateFilter
+import com.omnitrack.app.ui.components.AddToLibraryOrganizeSheet
+import com.omnitrack.app.ui.components.ArtworkPickerBottomSheet
+import com.omnitrack.app.ui.components.MediaCard
+import com.omnitrack.app.ui.components.MultiSelectBottomActionDock
+import com.omnitrack.app.ui.components.MultiSelectCategoriesSheet
+import com.omnitrack.app.ui.components.MultiSelectTopBar
+import com.omnitrack.app.ui.screens.detail.ActiveSiblingHolder
+import com.omnitrack.app.ui.screens.home.views.GroupOptionsSheet
+import com.omnitrack.app.ui.theme.AccentGold
+import com.omnitrack.app.ui.theme.AmoledBlack
+import com.omnitrack.app.ui.theme.DarkSurface
+import com.omnitrack.app.ui.theme.DarkSurfaceCard
+import com.omnitrack.app.ui.theme.DarkSurfaceElevated
+import com.omnitrack.app.ui.theme.GlassBorder
+import com.omnitrack.app.ui.theme.TextMuted
+import com.omnitrack.app.ui.theme.TextPrimary
+import com.omnitrack.app.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun LibraryGroupDetailScreen(
+    groupId: Long,
+    viewModel: HomeViewModel,
+    onBack: () -> Unit,
+    onItemClick: (Long) -> Unit,
+    onNavigateToManageCategories: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
+    val coroutineScope = rememberCoroutineScope()
+    val prefManager = remember(context) {
+        (context.applicationContext as OmniTrackApplication).preferenceManager
+    }
+
+    val allGroups by viewModel.allLibraryGroups.collectAsState()
+    val allMemberships by viewModel.allLibraryGroupMemberships.collectAsState()
+    val allCategories by viewModel.allCategories.collectAsState()
+    val categoryAssignments by prefManager.categoryAssignments.collectAsState(initial = PreferenceManager.cachedCategoryAssignments)
+    val homeUiState by viewModel.uiState.collectAsState()
+    val groupGlobalDefaults by prefManager.groupGlobalDefaults.collectAsState(
+        initial = PreferenceManager.cachedGroupGlobalDefaults
+    )
+    val perGroupViewSettings by prefManager.perGroupViewSettings.collectAsState(
+        initial = PreferenceManager.cachedPerGroupViewSettings
+    )
+    val posterStyle by prefManager.posterCardStyle.collectAsState(initial = PosterCardStyle())
+
+    val hasCustomOverride = remember(perGroupViewSettings, groupId) {
+        perGroupViewSettings.containsKey(groupId)
+    }
+    val effectiveSettings = remember(perGroupViewSettings, groupGlobalDefaults, groupId) {
+        perGroupViewSettings[groupId] ?: groupGlobalDefaults
+    }
+    val effectiveDisplayMode = effectiveSettings.resolvedDisplayMode()
+
+    val group = remember(allGroups, groupId) { allGroups.firstOrNull { it.id == groupId } }
+    val memberItems = remember(homeUiState.allMediaSummaries, allMemberships, groupId) {
+        val summaryById = homeUiState.allMediaSummaries.associateBy { it.id }
+        allMemberships
+            .filter { it.groupId == groupId }
+            .sortedWith(compareBy({ it.sortOrder }, { it.addedAtMs }))
+            .mapNotNull { m -> summaryById[m.mediaId] }
+    }
+
+    val availableMediaTypes = remember(memberItems) {
+        memberItems.map { it.mediaType }.distinct()
+    }
+
+    var isSearchVisible by rememberSaveable(groupId) { mutableStateOf(false) }
+    var searchFocusTrigger by remember { mutableIntStateOf(0) }
+    var searchQuery by rememberSaveable(groupId) { mutableStateOf("") }
+    var debouncedSearchQuery by rememberSaveable(groupId) { mutableStateOf("") }
+    var randomShuffleNonce by rememberSaveable(groupId) { mutableIntStateOf(0) }
+
+    val searchFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(searchQuery) {
+        if (searchQuery == debouncedSearchQuery) return@LaunchedEffect
+        delay(if (searchQuery.isBlank()) 45L else 120L)
+        debouncedSearchQuery = searchQuery
+    }
+    LaunchedEffect(searchFocusTrigger) {
+        if (searchFocusTrigger > 0 && isSearchVisible) {
+            delay(120)
+            try {
+                searchFocusRequester.requestFocus()
+            } catch (_: Exception) {}
+        }
+    }
+
+    val displayedMembers = remember(memberItems, effectiveSettings, debouncedSearchQuery, randomShuffleNonce) {
+        val statusFilter = runCatching { TrackingStatus.valueOf(effectiveSettings.selectedStatus) }
+            .getOrDefault(TrackingStatus.ALL)
+        val fStarted = TriStateFilter.fromName(effectiveSettings.filterStarted)
+        val fCompleted = TriStateFilter.fromName(effectiveSettings.filterCompleted)
+        val fUnread = TriStateFilter.fromName(effectiveSettings.filterUnread)
+        val fRated = TriStateFilter.fromName(effectiveSettings.filterRated)
+        val fFavorite = TriStateFilter.fromName(effectiveSettings.filterFavorite)
+        val q = debouncedSearchQuery.trim()
+
+        val filtered = memberItems.filter { item ->
+            if (statusFilter != TrackingStatus.ALL && item.status != statusFilter) return@filter false
+            if (effectiveSettings.filterMediaTypes.isNotEmpty() && item.mediaType.name !in effectiveSettings.filterMediaTypes) {
+                return@filter false
+            }
+            if (effectiveSettings.filterTrackers.isNotEmpty() &&
+                effectiveSettings.filterTrackers.none { itemMatchesTrackerKey(item, it) }
+            ) {
+                return@filter false
+            }
+            val isStarted = item.currentProgress > 0.0 || item.playtimeHours > 0.0 || item.status == TrackingStatus.IN_PROGRESS
+            when (fStarted) {
+                TriStateFilter.INCLUDE -> if (!isStarted) return@filter false
+                TriStateFilter.EXCLUDE -> if (isStarted) return@filter false
+                TriStateFilter.OFF -> Unit
+            }
+            val isCompleted = item.status == TrackingStatus.COMPLETED
+            when (fCompleted) {
+                TriStateFilter.INCLUDE -> if (!isCompleted) return@filter false
+                TriStateFilter.EXCLUDE -> if (isCompleted) return@filter false
+                TriStateFilter.OFF -> Unit
+            }
+            val hasUnreadLeft = (item.totalProgress != null && item.totalProgress > item.currentProgress) ||
+                (item.status != TrackingStatus.COMPLETED && item.currentProgress == 0.0)
+            when (fUnread) {
+                TriStateFilter.INCLUDE -> if (!hasUnreadLeft) return@filter false
+                TriStateFilter.EXCLUDE -> if (hasUnreadLeft) return@filter false
+                TriStateFilter.OFF -> Unit
+            }
+            val isRated = (item.userRating ?: 0f) > 0f
+            when (fRated) {
+                TriStateFilter.INCLUDE -> if (!isRated) return@filter false
+                TriStateFilter.EXCLUDE -> if (isRated) return@filter false
+                TriStateFilter.OFF -> Unit
+            }
+            when (fFavorite) {
+                TriStateFilter.INCLUDE -> if (!item.isFavorite) return@filter false
+                TriStateFilter.EXCLUDE -> if (item.isFavorite) return@filter false
+                TriStateFilter.OFF -> Unit
+            }
+            if (q.isNotBlank()) {
+                val matched = item.title.contains(q, ignoreCase = true) ||
+                    item.nativeTitle?.contains(q, ignoreCase = true) == true ||
+                    item.bookAuthor?.contains(q, ignoreCase = true) == true ||
+                    item.studioOrNetwork?.contains(q, ignoreCase = true) == true ||
+                    item.comicPublisher?.contains(q, ignoreCase = true) == true ||
+                    item.fanficPrimaryFandom?.contains(q, ignoreCase = true) == true ||
+                    item.fanficTagsSearch?.contains(q, ignoreCase = true) == true ||
+                    item.fanficSourceSite?.contains(q, ignoreCase = true) == true
+                if (!matched) return@filter false
+            }
+            true
+        }
+
+        val asc = effectiveSettings.sortAscending
+        when (effectiveSettings.sortOption) {
+            "CUSTOM_ORDER" -> if (asc) filtered else filtered.reversed()
+            else -> when (LibrarySortOption.fromName(effectiveSettings.sortOption)) {
+                LibrarySortOption.ALPHA -> {
+                    val base = filtered.sortedBy { it.title.lowercase() }
+                    if (asc) base else base.reversed()
+                }
+                LibrarySortOption.COMMUNITY_RATING -> {
+                    if (asc) {
+                        filtered.sortedWith(compareBy<MediaCardSummary> { primaryCommunityRating(it) }.thenByDescending { it.lastUpdated })
+                    } else {
+                        filtered.sortedWith(compareByDescending<MediaCardSummary> { primaryCommunityRating(it) }.thenByDescending { it.lastUpdated })
+                    }
+                }
+                LibrarySortOption.MY_RATING -> {
+                    val rated = filtered.filter { (it.userRating ?: 0f) > 0f }
+                    val unrated = filtered.filter { (it.userRating ?: 0f) <= 0f }
+                    val sortedRated = if (asc) {
+                        rated.sortedWith(compareBy<MediaCardSummary> { it.userRating ?: 0f }.thenByDescending { it.lastUpdated })
+                    } else {
+                        rated.sortedWith(compareByDescending<MediaCardSummary> { it.userRating ?: 0f }.thenByDescending { it.lastUpdated })
+                    }
+                    sortedRated + unrated.sortedByDescending { it.lastUpdated }
+                }
+                LibrarySortOption.TOTAL -> {
+                    if (asc) filtered.sortedBy { it.totalProgress ?: 0.0 }
+                    else filtered.sortedByDescending { it.totalProgress ?: 0.0 }
+                }
+                LibrarySortOption.REMAINING -> {
+                    val rem: (MediaCardSummary) -> Double = {
+                        val tot = it.totalProgress ?: 0.0
+                        if (tot > it.currentProgress) tot - it.currentProgress else 0.0
+                    }
+                    if (asc) filtered.sortedBy(rem) else filtered.sortedByDescending(rem)
+                }
+                LibrarySortOption.PROGRESS -> {
+                    val frac: (MediaCardSummary) -> Double = {
+                        val tot = it.totalProgress ?: 0.0
+                        if (tot > 0.0) (it.currentProgress / tot).coerceIn(0.0, 1.0) else 0.0
+                    }
+                    if (asc) filtered.sortedBy(frac) else filtered.sortedByDescending(frac)
+                }
+                LibrarySortOption.RANDOM -> {
+                    val seed = randomShuffleNonce.toLong() * 31337L + filtered.size.toLong() * 1337L + if (asc) 1L else 2L
+                    filtered.shuffled(java.util.Random(seed))
+                }
+                LibrarySortOption.RECENT -> {
+                    if (asc) filtered.sortedBy { it.lastUpdated } else filtered.sortedByDescending { it.lastUpdated }
+                }
+            }
+        }
+    }
+
+    val hasActiveFilters = remember(effectiveSettings) {
+        effectiveSettings.selectedStatus != TrackingStatus.ALL.name ||
+            effectiveSettings.filterStarted != TriStateFilter.OFF.name ||
+            effectiveSettings.filterCompleted != TriStateFilter.OFF.name ||
+            effectiveSettings.filterUnread != TriStateFilter.OFF.name ||
+            effectiveSettings.filterRated != TriStateFilter.OFF.name ||
+            effectiveSettings.filterFavorite != TriStateFilter.OFF.name ||
+            effectiveSettings.filterMediaTypes.isNotEmpty() ||
+            effectiveSettings.filterTrackers.isNotEmpty()
+    }
+
+    var isReorderMode by remember { mutableStateOf(false) }
+    var isMultiSelect by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
+    var showGroupOptionsSheet by remember { mutableStateOf(false) }
+    var showMultiSelectCategoriesSheet by remember { mutableStateOf(false) }
+    var showBatchGroupsSheet by remember { mutableStateOf(false) }
+    var artworkPickerMediaId by remember { mutableStateOf<Long?>(null) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showAddEntriesSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(memberItems) {
+        val valid = memberItems.mapTo(HashSet()) { it.id }
+        val trimmed = selectedIds.intersect(valid)
+        if (trimmed != selectedIds) selectedIds = trimmed
+        if (trimmed.isEmpty() && isMultiSelect) isMultiSelect = false
+    }
+
+    BackHandler(enabled = isMultiSelect || isReorderMode || isSearchVisible) {
+        when {
+            isMultiSelect -> {
+                isMultiSelect = false
+                selectedIds = emptySet()
+            }
+            isReorderMode -> isReorderMode = false
+            isSearchVisible -> {
+                focusManager.clearFocus(force = true)
+                searchQuery = ""
+                isSearchVisible = false
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(AmoledBlack)
+            .statusBarsPadding()
+            .imePadding()
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (!isMultiSelect) Modifier.navigationBarsPadding() else Modifier)
+    ) {
+        // Header (or Multi-Select Top Bar)
+        if (isMultiSelect) {
+            MultiSelectTopBar(
+                selectedCount = selectedIds.size,
+                totalCount = displayedMembers.size,
+                onSelectAll = { selectedIds = displayedMembers.map { it.id }.toSet() },
+                onInvertSelection = {
+                    val allIds = displayedMembers.map { it.id }.toSet()
+                    selectedIds = (selectedIds - allIds) + (allIds - selectedIds)
+                },
+                onClearSelection = { selectedIds = emptySet() },
+                onExitMultiSelect = {
+                    isMultiSelect = false
+                    selectedIds = emptySet()
+                }
+            )
+        } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = {
+                    if (isReorderMode) isReorderMode = false else onBack()
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = TextPrimary
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = group != null && !isReorderMode) {
+                        showRenameDialog = true
+                    }
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = group?.name ?: "Group",
+                    color = TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = when {
+                        isReorderMode -> "Drag handle or tap menu to reorder"
+                        displayedMembers.size != memberItems.size -> "${displayedMembers.size} of ${memberItems.size} entries"
+                        memberItems.size == 1 -> "1 entry"
+                        else -> "${memberItems.size} entries"
+                    },
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
+            }
+
+            if (isReorderMode) {
+                TextButton(onClick = { isReorderMode = false }) {
+                    Text(
+                        text = "Done",
+                        color = AccentGold,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+            } else {
+                IconButton(
+                    onClick = {
+                        val next = !isSearchVisible
+                        if (!next) {
+                            focusManager.clearFocus(force = true)
+                            searchQuery = ""
+                        } else {
+                            searchFocusTrigger++
+                        }
+                        isSearchVisible = next
+                    }
+                ) {
+                    Icon(
+                        imageVector = if (isSearchVisible) Icons.Default.Close else Icons.Default.Search,
+                        contentDescription = if (isSearchVisible) "Close Search" else "Search Group",
+                        tint = if (isSearchVisible) AccentGold else TextPrimary
+                    )
+                }
+
+                IconButton(onClick = { showGroupOptionsSheet = true }) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = "Group Filter, Sort & Display",
+                        tint = if (hasActiveFilters) AccentGold else TextPrimary
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        val nextMode = if (effectiveDisplayMode == LibraryDisplayMode.LIST) {
+                            LibraryDisplayMode.COMFORTABLE_GRID.name
+                        } else {
+                            LibraryDisplayMode.LIST.name
+                        }
+                        coroutineScope.launch {
+                            prefManager.updatePerGroupSettings(groupId) { it.copy(displayMode = nextMode) }
+                        }
+                    }
+                ) {
+                    Icon(
+                        imageVector = if (effectiveDisplayMode != LibraryDisplayMode.LIST) Icons.Default.ViewAgenda else Icons.Default.GridView,
+                        contentDescription = if (effectiveDisplayMode != LibraryDisplayMode.LIST) "Switch to Vertical View" else "Switch to Grid View",
+                        tint = TextPrimary
+                    )
+                }
+
+                if (memberItems.size > 1) {
+                    IconButton(onClick = { isReorderMode = true }) {
+                        Icon(
+                            imageVector = Icons.Default.SwapVert,
+                            contentDescription = "Reorder Entries",
+                            tint = TextPrimary
+                        )
+                    }
+                }
+
+                Box {
+                    IconButton(onClick = { showOverflowMenu = true }) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Group Actions",
+                            tint = TextPrimary
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showOverflowMenu,
+                        onDismissRequest = { showOverflowMenu = false },
+                        containerColor = DarkSurfaceElevated
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Add Entries", color = TextPrimary) },
+                            leadingIcon = { Icon(Icons.Default.Add, null, tint = AccentGold) },
+                            onClick = {
+                                showOverflowMenu = false
+                                showAddEntriesSheet = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Rename Group", color = TextPrimary) },
+                            leadingIcon = { Icon(Icons.Default.Edit, null, tint = TextSecondary) },
+                            onClick = {
+                                showOverflowMenu = false
+                                showRenameDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete Group", color = Color(0xFFFCA5A5)) },
+                            leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFCA5A5)) },
+                            onClick = {
+                                showOverflowMenu = false
+                                showDeleteConfirm = true
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        }
+
+        AnimatedVisibility(visible = isSearchVisible && !isMultiSelect && !isReorderMode) {
+            IsolatedLibrarySearchBar(
+                externalQuery = searchQuery,
+                focusRequester = searchFocusRequester,
+                onQueryChange = { searchQuery = it }
+            )
+        }
+
+        when {
+            group == null -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Group not found",
+                        color = TextMuted,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+
+            isReorderMode -> {
+                GroupReorderList(
+                    items = memberItems,
+                    onCommitOrder = { orderedIds ->
+                        viewModel.reorderLibraryGroupMembers(groupId, orderedIds)
+                    }
+                )
+            }
+
+            displayedMembers.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(horizontal = 32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = TextMuted,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Text(
+                            text = if (memberItems.isEmpty()) "This group has no entries yet"
+                            else "No entries match your active filters",
+                            color = TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (memberItems.isEmpty()) {
+                            Button(
+                                onClick = { showAddEntriesSheet = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = AmoledBlack),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Add Entries", fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    searchQuery = ""
+                                    debouncedSearchQuery = ""
+                                    coroutineScope.launch {
+                                        prefManager.updatePerGroupSettings(groupId) { cur ->
+                                            cur.copy(
+                                                selectedStatus = TrackingStatus.ALL.name,
+                                                filterStarted = TriStateFilter.OFF.name,
+                                                filterCompleted = TriStateFilter.OFF.name,
+                                                filterUnread = TriStateFilter.OFF.name,
+                                                filterRated = TriStateFilter.OFF.name,
+                                                filterFavorite = TriStateFilter.OFF.name,
+                                                filterMediaTypes = emptySet(),
+                                                filterTrackers = emptySet()
+                                            )
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = AmoledBlack),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Reset Filters", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            effectiveDisplayMode != LibraryDisplayMode.LIST -> {
+                val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+                val cols = if (isLandscape) {
+                    effectiveSettings.landscapeColumns.coerceIn(4, 8)
+                } else {
+                    effectiveSettings.portraitColumns.coerceIn(2, 6)
+                }
+                val isDense = cols >= 5
+                val gridState = rememberLazyGridState()
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Fixed(cols),
+                    contentPadding = PaddingValues(
+                        start = if (isDense) 12.dp else 14.dp,
+                        end = if (isDense) 12.dp else 14.dp,
+                        top = 8.dp,
+                        bottom = if (isMultiSelect) 112.dp else 20.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(if (isDense) 7.dp else 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isDense) 10.dp else 14.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    gridItemsIndexed(
+                        items = displayedMembers,
+                        key = { _, it -> "grp_grid_${it.id}" }
+                    ) { _, item ->
+                        val isItemSelected = item.id in selectedIds
+                        MediaCard(
+                            item = item,
+                            isSelectionMode = isMultiSelect,
+                            isSelected = isItemSelected,
+                            cornerRadiusDp = if (isDense) minOf(posterStyle.cornerRadiusDp, 8) else posterStyle.cornerRadiusDp,
+                            isLandscape = posterStyle.isLandscape,
+                            hideLabels = posterStyle.hideLabels,
+                            cardDepthEnabled = posterStyle.cardDepthEnabled && posterStyle.cardDepthPostersEnabled,
+                            cardDepthEdgeStrength = posterStyle.cardDepthEdgeStrength.toFloat(),
+                            cardDepthSheenStrength = posterStyle.cardDepthSheenStrength.toFloat(),
+                            cardDepthEdgeCoverage = posterStyle.cardDepthEdgeCoverage.toFloat(),
+                            showQuickProgressButton = effectiveSettings.showQuickContinue && !isMultiSelect,
+                            showLandscapeClearlogo = posterStyle.alwaysShowLandscapeClearlogo,
+                            showRemainingBadge = effectiveSettings.showRemainingBadge,
+                            showTypeBadge = effectiveSettings.showTypeBadge,
+                            showScoreBadge = effectiveSettings.showScoreBadge,
+                            displayMode = effectiveDisplayMode,
+                            isDenseGrid = isDense,
+                            onCardClick = {
+                                if (isMultiSelect) {
+                                    selectedIds = if (isItemSelected) selectedIds - item.id else selectedIds + item.id
+                                } else {
+                                    focusManager.clearFocus(force = true)
+                                    ActiveSiblingHolder.setSiblings(displayedMembers.map { it.id })
+                                    onItemClick(item.id)
+                                }
+                            },
+                            onCardLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                isMultiSelect = true
+                                selectedIds = if (isItemSelected) selectedIds - item.id else selectedIds + item.id
+                            },
+                            onQuickProgress = { viewModel.incrementProgress(item) }
+                        )
+                    }
+                }
+            }
+
+            else -> {
+                val listState = rememberLazyListState()
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 6.dp,
+                        bottom = if (isMultiSelect) 112.dp else 20.dp
+                    ),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(
+                        items = displayedMembers,
+                        key = { "grp_row_${it.id}" }
+                    ) { item ->
+                        val isItemSelected = item.id in selectedIds
+                        GroupFullCoverListRow(
+                            item = item,
+                            showMediumLabel = effectiveSettings.showTypeBadge,
+                            showScoreBadge = effectiveSettings.showScoreBadge,
+                            showRemainingBadge = effectiveSettings.showRemainingBadge,
+                            showQuickProgressButton = effectiveSettings.showQuickContinue && !isMultiSelect,
+                            isSelectionMode = isMultiSelect,
+                            isSelected = isItemSelected,
+                            onClick = {
+                                if (isMultiSelect) {
+                                    selectedIds = if (isItemSelected) selectedIds - item.id else selectedIds + item.id
+                                } else {
+                                    focusManager.clearFocus(force = true)
+                                    ActiveSiblingHolder.setSiblings(displayedMembers.map { it.id })
+                                    onItemClick(item.id)
+                                }
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                isMultiSelect = true
+                                selectedIds = if (isItemSelected) selectedIds - item.id else selectedIds + item.id
+                            },
+                            onQuickProgress = { viewModel.incrementProgress(item) },
+                            onRemoveFromGroup = {
+                                viewModel.removeMediaFromGroup(groupId, item.id)
+                                Toast.makeText(context, "Removed \"${item.title}\" from group", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val singleSelectedType = remember(selectedIds, displayedMembers) {
+        if (selectedIds.size != 1) null
+        else displayedMembers.firstOrNull { it.id in selectedIds }?.mediaType
+    }
+
+    AnimatedVisibility(
+        visible = isMultiSelect,
+        enter = fadeIn(animationSpec = tween(160)) + slideInVertically(initialOffsetY = { it / 2 }),
+        exit = fadeOut(animationSpec = tween(160)),
+        modifier = Modifier.align(Alignment.BottomCenter)
+    ) {
+        MultiSelectBottomActionDock(
+            selectedCount = selectedIds.size,
+            singleMediaType = singleSelectedType,
+            onOpenCategories = { showMultiSelectCategoriesSheet = true },
+            onMoveToGroup = { showBatchGroupsSheet = true },
+            onRemoveFromGroup = {
+                val ids = selectedIds.toList()
+                viewModel.removeMediaListFromGroup(groupId, ids)
+                Toast.makeText(context, "Removed ${ids.size} entries from group", Toast.LENGTH_SHORT).show()
+                isMultiSelect = false
+                selectedIds = emptySet()
+            },
+            onOpenDetails = {
+                val singleId = selectedIds.firstOrNull()
+                if (singleId != null && selectedIds.size == 1) {
+                    isMultiSelect = false
+                    selectedIds = emptySet()
+                    onItemClick(singleId)
+                }
+            },
+            onCustomizeArtwork = {
+                val singleId = selectedIds.firstOrNull()
+                if (singleId != null && selectedIds.size == 1) {
+                    isMultiSelect = false
+                    selectedIds = emptySet()
+                    artworkPickerMediaId = singleId
+                }
+            },
+            onMarkCompleted = {
+                val ids = selectedIds
+                viewModel.batchMarkCompleted(ids)
+                Toast.makeText(context, "Marked ${ids.size} items completed", Toast.LENGTH_SHORT).show()
+                isMultiSelect = false
+                selectedIds = emptySet()
+            },
+            onMarkUnread = {
+                val ids = selectedIds
+                viewModel.batchMarkUnread(ids)
+                Toast.makeText(context, "Reset ${ids.size} items to unread (0)", Toast.LENGTH_SHORT).show()
+                isMultiSelect = false
+                selectedIds = emptySet()
+            },
+            onIncrementProgress = {
+                val ids = selectedIds
+                val targets = homeUiState.allMediaSummaries.filter { it.id in ids }
+                viewModel.batchIncrementProgress(targets)
+                Toast.makeText(context, "Incremented progress on ${targets.size} items", Toast.LENGTH_SHORT).show()
+            },
+            onSetStatus = { st ->
+                val ids = selectedIds
+                viewModel.batchSetStatus(ids, st)
+                Toast.makeText(context, "Updated ${ids.size} items to ${st.labelFor(singleSelectedType)}", Toast.LENGTH_SHORT).show()
+                isMultiSelect = false
+                selectedIds = emptySet()
+            },
+            onSyncTrackers = {
+                val ids = selectedIds
+                Toast.makeText(context, "Syncing ${ids.size} items...", Toast.LENGTH_SHORT).show()
+                viewModel.batchSyncToTrackers(ids) { count ->
+                    Toast.makeText(context, "Synced $count / ${ids.size} items to trackers", Toast.LENGTH_SHORT).show()
+                }
+                isMultiSelect = false
+                selectedIds = emptySet()
+            },
+            onDeleteSelected = {
+                if (selectedIds.isNotEmpty()) showBatchDeleteConfirm = true
+            }
+        )
+    }
+    }
+
+    if (showGroupOptionsSheet && group != null) {
+        GroupOptionsSheet(
+            groupName = group.name,
+            settings = effectiveSettings,
+            hasCustomOverride = hasCustomOverride,
+            availableMediaTypes = availableMediaTypes,
+            onUpdateSettings = { transform ->
+                coroutineScope.launch { prefManager.updatePerGroupSettings(groupId, transform) }
+            },
+            onSelectSort = { key, asc ->
+                if (key == LibrarySortOption.RANDOM.name) randomShuffleNonce++
+                coroutineScope.launch {
+                    prefManager.updatePerGroupSettings(groupId) { it.copy(sortOption = key, sortAscending = asc) }
+                }
+            },
+            onResetFilters = {
+                searchQuery = ""
+                debouncedSearchQuery = ""
+                coroutineScope.launch {
+                    prefManager.updatePerGroupSettings(groupId) { cur ->
+                        cur.copy(
+                            selectedStatus = TrackingStatus.ALL.name,
+                            filterStarted = TriStateFilter.OFF.name,
+                            filterCompleted = TriStateFilter.OFF.name,
+                            filterUnread = TriStateFilter.OFF.name,
+                            filterRated = TriStateFilter.OFF.name,
+                            filterFavorite = TriStateFilter.OFF.name,
+                            filterMediaTypes = emptySet(),
+                            filterTrackers = emptySet()
+                        )
+                    }
+                }
+            },
+            onSetAsGlobalDefault = {
+                coroutineScope.launch {
+                    prefManager.applyGroupSettingsAsGlobalDefault(effectiveSettings)
+                    Toast.makeText(context, "Applied as default view for all groups", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onResetToDefault = {
+                coroutineScope.launch {
+                    prefManager.resetPerGroupSettings(groupId)
+                    Toast.makeText(context, "Reset to global group default", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = { showGroupOptionsSheet = false }
+        )
+    }
+
+    if (showMultiSelectCategoriesSheet && selectedIds.isNotEmpty()) {
+        MultiSelectCategoriesSheet(
+            selectedMediaIds = selectedIds,
+            categories = allCategories,
+            categoryAssignments = categoryAssignments,
+            onCreateCategory = { name -> viewModel.createCategory(name) },
+            onApplyChanges = { addIds, removeIds ->
+                val targetIds = selectedIds
+                coroutineScope.launch {
+                    prefManager.assignCategoriesToMediaBatch(targetIds, addIds, removeIds)
+                }
+                Toast.makeText(context, "Updated categories for ${targetIds.size} items", Toast.LENGTH_SHORT).show()
+            },
+            onOpenManageCategories = {
+                showMultiSelectCategoriesSheet = false
+                onNavigateToManageCategories()
+            },
+            onDismiss = { showMultiSelectCategoriesSheet = false }
+        )
+    }
+
+    if (showBatchGroupsSheet && selectedIds.isNotEmpty()) {
+        val batchTargetIds = selectedIds.toList()
+        val commonGroupIds = remember(batchTargetIds, allMemberships) {
+            val map = allMemberships.groupBy({ it.mediaId }, { it.groupId }).mapValues { it.value.toSet() }
+            batchTargetIds.map { map[it].orEmpty() }.reduceOrNull { acc, set -> acc.intersect(set) } ?: emptySet()
+        }
+        AddToLibraryOrganizeSheet(
+            entryTitle = "${batchTargetIds.size} selected entries",
+            showCategoriesSection = false,
+            showGroupSection = true,
+            categories = emptyList(),
+            initialCategoryIds = emptySet(),
+            groups = allGroups,
+            initialGroupIds = commonGroupIds,
+            dismissLabel = "Cancel",
+            onCreateCategory = { _, _ -> },
+            onCreateGroup = { name, cb -> viewModel.createLibraryGroup(name, cb) },
+            onConfirm = { _, chosenGroupIds ->
+                val addIds = chosenGroupIds - commonGroupIds
+                val removeIds = if (chosenGroupIds.isEmpty()) {
+                    allGroups.map { it.id }.toSet()
+                } else {
+                    commonGroupIds - chosenGroupIds
+                }
+                viewModel.updateBatchMediaGroups(batchTargetIds, addIds, removeIds)
+                Toast.makeText(context, "Updated groups for ${batchTargetIds.size} entries", Toast.LENGTH_SHORT).show()
+                showBatchGroupsSheet = false
+                isMultiSelect = false
+                selectedIds = emptySet()
+            },
+            onDismiss = { showBatchGroupsSheet = false }
+        )
+    }
+
+    val targetArtMediaId = artworkPickerMediaId
+    if (targetArtMediaId != null) {
+        val artItemState by remember(targetArtMediaId) {
+            viewModel.observeMediaById(targetArtMediaId)
+        }.collectAsState(initial = null)
+        val artItem = artItemState
+        if (artItem != null) {
+            val losslessCover = remember(artItem.customCoverPath, artItem.coverUrl) {
+                LosslessCoverMapper.toLosslessUrl(artItem.customCoverPath ?: artItem.coverUrl)
+            }
+            ArtworkPickerBottomSheet(
+                title = if (artItem.mediaType == MediaType.FANFICTION) {
+                    artItem.fanficPrimaryFandom?.takeIf { it.isNotBlank() } ?: artItem.title
+                } else artItem.title,
+                mediaType = artItem.mediaType,
+                currentCoverUrl = losslessCover,
+                currentBannerUrl = artItem.bannerUrl,
+                currentCustomBannerPath = artItem.customBannerPath,
+                mediaId = artItem.id,
+                currentRole = artItem.artworkRole,
+                anilistId = artItem.anilistId,
+                malId = artItem.malId,
+                mangadexId = artItem.mangadexId,
+                nativeTitle = artItem.nativeTitle,
+                originCountry = artItem.originCountry,
+                defaultCoverUrl = artItem.coverUrl,
+                vndbId = artItem.vndbId,
+                steamAppId = artItem.steamAppId,
+                openLibraryId = artItem.openLibraryId,
+                bookAuthor = artItem.bookAuthor,
+                initialExcludedSources = remember(artItem.excludedArtSources) {
+                    artItem.excludedArtSources
+                        ?.split(",")
+                        ?.map { it.trim().uppercase() }
+                        ?.filter { it.isNotBlank() }
+                        ?.toSet()
+                        ?: emptySet()
+                },
+                onExcludedSourcesChanged = { excluded ->
+                    viewModel.updateItemExcludedArtSources(artItem.id, excluded)
+                },
+                currentBannerFocalX = artItem.bannerFocalX,
+                currentBannerFocalY = artItem.bannerFocalY,
+                currentBannerZoom = artItem.bannerZoom,
+                onBannerFramingChanged = { fx, fy, z ->
+                    viewModel.updateItemBannerFraming(artItem.id, fx, fy, z)
+                },
+                onDismiss = { artworkPickerMediaId = null },
+                onCoverSelected = { newUrl ->
+                    if (newUrl.startsWith("/") || newUrl.startsWith("file:") || newUrl.startsWith("content:")) {
+                        viewModel.updateItemCustomCoverPath(artItem.id, newUrl)
+                    } else {
+                        viewModel.updateItemCover(artItem.id, newUrl)
+                    }
+                },
+                onBannerSelected = { newBanner ->
+                    if (newBanner == "NONE") {
+                        viewModel.toggleItemDisableBanner(artItem.id)
+                    } else if (newBanner.startsWith("/") || newBanner.startsWith("file:")) {
+                        viewModel.updateItemCustomBannerPath(artItem.id, newBanner)
+                    } else {
+                        viewModel.updateItemBanner(artItem.id, newBanner)
+                    }
+                },
+                onResetCover = { viewModel.resetItemCover(artItem.id) },
+                onResetBanner = { viewModel.resetItemBanner(artItem.id) },
+                onRoleSelected = { newRole -> viewModel.updateItemArtworkRole(artItem.id, newRole) }
+            )
+        }
+    }
+
+    if (showBatchDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            containerColor = AmoledBlack,
+            title = {
+                Text("Delete ${selectedIds.size} Selected Items?", color = TextPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    text = "This permanently removes the selected entries and their local notes/history from your OmniTrack Library.",
+                    fontSize = 13.sp,
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val ids = selectedIds
+                        showBatchDeleteConfirm = false
+                        viewModel.batchDeleteItems(ids)
+                        Toast.makeText(context, "Deleted ${ids.size} items", Toast.LENGTH_SHORT).show()
+                        isMultiSelect = false
+                        selectedIds = emptySet()
+                    }
+                ) {
+                    Text("Delete", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showRenameDialog && group != null) {
+        var nameInput by remember(group.name) { mutableStateOf(group.name) }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = DarkSurface,
+            title = { Text("Rename Group", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    singleLine = true,
+                    placeholder = { Text("Group name", color = TextMuted) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentGold,
+                        unfocusedBorderColor = GlassBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        cursorColor = AccentGold
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = nameInput.trim().isNotBlank(),
+                    onClick = {
+                        viewModel.renameLibraryGroup(group.id, nameInput.trim())
+                        showRenameDialog = false
+                    }
+                ) {
+                    Text("Save", color = AccentGold, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showDeleteConfirm && group != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = DarkSurface,
+            title = { Text("Delete \"${group.name}\"?", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "Entries inside this group will stay safe in your main Library and won't be deleted.",
+                    color = TextSecondary,
+                    fontSize = 13.5.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        viewModel.deleteLibraryGroup(group.id)
+                        onBack()
+                    }
+                ) {
+                    Text("Delete Group", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showAddEntriesSheet && group != null) {
+        val currentMemberIds = remember(memberItems) { memberItems.map { it.id }.toSet() }
+        AddEntriesToGroupSheet(
+            groupName = group.name,
+            allLibrary = homeUiState.allMediaSummaries,
+            alreadyInGroupIds = currentMemberIds,
+            onAddSelected = { selectedIds ->
+                if (selectedIds.isNotEmpty()) {
+                    viewModel.updateBatchMediaGroups(
+                        mediaIds = selectedIds.toList(),
+                        addGroupIds = setOf(group.id),
+                        removeGroupIds = emptySet()
+                    )
+                }
+                showAddEntriesSheet = false
+            },
+            onDismiss = { showAddEntriesSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun GroupFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) AccentGold.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) AccentGold else TextSecondary,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GroupFullCoverListRow(
+    item: MediaCardSummary,
+    showMediumLabel: Boolean,
+    showScoreBadge: Boolean,
+    showRemainingBadge: Boolean,
+    showQuickProgressButton: Boolean,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onQuickProgress: () -> Unit,
+    onRemoveFromGroup: () -> Unit
+) {
+    var showRowMenu by remember { mutableStateOf(false) }
+    val coverUrl = item.customCoverPath?.takeIf { it.isNotBlank() } ?: item.coverUrl
+    val score = item.userRating ?: item.imdbScore ?: item.communityScore
+    val shortMediaLabel = when (item.mediaType) {
+        MediaType.VISUAL_NOVEL -> "VN"
+        MediaType.FANFICTION -> "Fanfic"
+        MediaType.ANIME -> "Anime"
+        MediaType.MANGA -> "Manga"
+        MediaType.NOVEL -> "Novel"
+        MediaType.BOOK -> "Book"
+        MediaType.SHOW -> "Show"
+        MediaType.MOVIE -> "Movie"
+        MediaType.GAME -> "Game"
+        MediaType.COMIC -> "Comic"
+        else -> item.mediaType.displayName
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isSelected) Modifier.background(AccentGold.copy(alpha = 0.12f)) else Modifier
+            )
+            .drawBehind {
+                drawLine(
+                    color = Color.White.copy(alpha = 0.08f),
+                    start = Offset(0f, size.height),
+                    end = Offset(size.width, size.height),
+                    strokeWidth = 0.6.dp.toPx()
+                )
+            }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(vertical = 10.dp, horizontal = if (isSelected) 4.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Full-sized poster cover on the left (no #1/#2 numbers, no white outlines)
+        Box(
+            modifier = Modifier
+                .width(76.dp)
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(DarkSurfaceCard)
+        ) {
+            AsyncImage(
+                model = if (coverUrl.startsWith("http")) LosslessCoverMapper.toGridThumbnailUrl(coverUrl) else coverUrl,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (isSelectionMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) AccentGold else AmoledBlack.copy(alpha = 0.72f))
+                        .border(1.5.dp, if (isSelected) AccentGold else Color.White.copy(alpha = 0.7f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSelected) {
+                        Icon(Icons.Default.Check, null, tint = AmoledBlack, modifier = Modifier.size(13.dp))
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (showMediumLabel) {
+                Text(
+                    text = shortMediaLabel,
+                    color = AccentGold,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+            Text(
+                text = item.title,
+                color = TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 19.sp
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = buildString {
+                        append(item.status.labelFor(item.mediaType))
+                        val prog = item.currentProgress.toInt()
+                        val tot = item.totalProgress?.toInt()
+                        if (tot != null && tot > 0) {
+                            append("  •  $prog / $tot")
+                        } else if (prog > 0) {
+                            append("  •  $prog")
+                        }
+                    },
+                    color = TextSecondary,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (showRemainingBadge) {
+                    val rem = ((item.totalProgress ?: 0.0) - item.currentProgress).toInt()
+                    if (rem > 0 && item.mediaType != MediaType.GAME && item.mediaType != MediaType.VISUAL_NOVEL) {
+                        Text(
+                            text = "+$rem",
+                            color = AccentGold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            if (showScoreBadge && score != null && score > 0f) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Star,
+                        contentDescription = null,
+                        tint = AccentGold,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = String.format(java.util.Locale.US, "%.1f", score),
+                        color = TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        if (showQuickProgressButton && item.mediaType != MediaType.GAME && item.mediaType != MediaType.VISUAL_NOVEL) {
+            IconButton(
+                onClick = onQuickProgress,
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(AccentGold.copy(alpha = 0.16f))
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "+1 Progress",
+                    tint = AccentGold,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        if (!isSelectionMode) {
+        Box {
+            IconButton(onClick = { showRowMenu = true }) {
+                Icon(
+                    imageVector = Icons.Default.MoreVert,
+                    contentDescription = "Entry Options",
+                    tint = TextMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            DropdownMenu(
+                expanded = showRowMenu,
+                onDismissRequest = { showRowMenu = false },
+                containerColor = DarkSurfaceElevated
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Remove from Group", color = TextPrimary) },
+                    onClick = {
+                        showRowMenu = false
+                        onRemoveFromGroup()
+                    }
+                )
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun GroupReorderList(
+    items: List<MediaCardSummary>,
+    onCommitOrder: (List<Long>) -> Unit
+) {
+    val hapticFeedback = LocalHapticFeedback.current
+    val currentItems = remember { mutableStateListOf<MediaCardSummary>() }
+    var isDraggingAny by remember { mutableStateOf(false) }
+    var pendingCommit by remember { mutableStateOf<List<Long>?>(null) }
+
+    LaunchedEffect(items) {
+        val loadedIds = items.map { it.id }
+        val pending = pendingCommit
+        if (pending != null && loadedIds == pending) {
+            pendingCommit = null
+        }
+        if (!isDraggingAny && pendingCommit == null && currentItems.map { it.id } != loadedIds) {
+            currentItems.clear()
+            currentItems.addAll(items)
+        }
+    }
+
+    val lazyListState = rememberLazyListState()
+    val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
+        val fromIdx = currentItems.indexOfFirst { it.id == from.key }
+        val toIdx = currentItems.indexOfFirst { it.id == to.key }
+        if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+            currentItems.apply { add(toIdx, removeAt(fromIdx)) }
+            hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    fun commitCurrent() {
+        val ids = currentItems.map { it.id }
+        pendingCommit = ids
+        onCommitOrder(ids)
+    }
+
+    LazyColumn(
+        state = lazyListState,
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        itemsIndexed(
+            items = currentItems,
+            key = { _, item -> item.id }
+        ) { idx, item ->
+            var rowMenuExpanded by remember(item.id) { mutableStateOf(false) }
+
+            ReorderableItem(reorderableState, key = item.id) { isDragging ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .zIndex(if (isDragging) 10f else 1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isDragging) DarkSurfaceElevated else Color.Transparent)
+                        .border(
+                            width = 1.dp,
+                            color = if (isDragging) AccentGold.copy(alpha = 0.65f) else Color.Transparent,
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .drawBehind {
+                            if (!isDragging) {
+                                drawLine(
+                                    color = Color.White.copy(alpha = 0.08f),
+                                    start = Offset(0f, size.height),
+                                    end = Offset(size.width, size.height),
+                                    strokeWidth = 0.8.dp.toPx()
+                                )
+                            }
+                        }
+                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val coverUrl = item.customCoverPath?.takeIf { it.isNotBlank() } ?: item.coverUrl
+                    Box(
+                        modifier = Modifier
+                            .width(40.dp)
+                            .aspectRatio(2f / 3f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(DarkSurfaceCard)
+                    ) {
+                        AsyncImage(
+                            model = if (coverUrl.startsWith("http")) LosslessCoverMapper.toGridThumbnailUrl(coverUrl) else coverUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 12.dp)
+                    ) {
+                        Text(
+                            text = item.title,
+                            color = TextPrimary,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = item.status.labelFor(item.mediaType),
+                            color = TextSecondary,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = { rowMenuExpanded = true },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Move Options",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = rowMenuExpanded,
+                            onDismissRequest = { rowMenuExpanded = false },
+                            containerColor = DarkSurfaceElevated
+                        ) {
+                            if (idx > 0) {
+                                DropdownMenuItem(
+                                    text = { Text("Move to Top", color = TextPrimary) },
+                                    onClick = {
+                                        rowMenuExpanded = false
+                                        val moved = currentItems.removeAt(idx)
+                                        currentItems.add(0, moved)
+                                        commitCurrent()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Move Up", color = TextPrimary) },
+                                    onClick = {
+                                        rowMenuExpanded = false
+                                        val moved = currentItems.removeAt(idx)
+                                        currentItems.add(idx - 1, moved)
+                                        commitCurrent()
+                                    }
+                                )
+                            }
+                            if (idx < currentItems.lastIndex) {
+                                DropdownMenuItem(
+                                    text = { Text("Move Down", color = TextPrimary) },
+                                    onClick = {
+                                        rowMenuExpanded = false
+                                        val moved = currentItems.removeAt(idx)
+                                        currentItems.add(idx + 1, moved)
+                                        commitCurrent()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Move to Bottom", color = TextPrimary) },
+                                    onClick = {
+                                        rowMenuExpanded = false
+                                        val moved = currentItems.removeAt(idx)
+                                        currentItems.add(moved)
+                                        commitCurrent()
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .draggableHandle(
+                                onDragStarted = {
+                                    isDraggingAny = true
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                },
+                                onDragStopped = {
+                                    isDraggingAny = false
+                                    commitCurrent()
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DragHandle,
+                            contentDescription = "Reorder",
+                            tint = if (isDragging) AccentGold else TextSecondary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddEntriesToGroupSheet(
+    groupName: String,
+    allLibrary: List<MediaCardSummary>,
+    alreadyInGroupIds: Set<Long>,
+    onAddSelected: (Set<Long>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var search by remember { mutableStateOf("") }
+    var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
+
+    val candidates = remember(allLibrary, alreadyInGroupIds, search) {
+        val q = search.trim().lowercase()
+        allLibrary
+            .filter { it.id !in alreadyInGroupIds }
+            .filter { q.isBlank() || it.title.lowercase().contains(q) }
+            .sortedByDescending { it.lastUpdated }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = AmoledBlack,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.2f))
+                )
+            }
+
+            Text(
+                text = "Add Entries to \"$groupName\"",
+                color = TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextSecondary) },
+                trailingIcon = {
+                    if (search.isNotEmpty()) {
+                        IconButton(onClick = { search = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = TextSecondary)
+                        }
+                    }
+                },
+                placeholder = { Text("Search library entries...", color = TextMuted) },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = AccentGold,
+                    unfocusedBorderColor = GlassBorder,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    cursorColor = AccentGold
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+            ) {
+                items(candidates, key = { it.id }) { item ->
+                    val checked = item.id in selectedIds
+                    val coverUrl = item.customCoverPath?.takeIf { it.isNotBlank() } ?: item.coverUrl
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                selectedIds = if (checked) selectedIds - item.id else selectedIds + item.id
+                            }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(38.dp)
+                                .aspectRatio(2f / 3f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(DarkSurfaceCard)
+                        ) {
+                            AsyncImage(
+                                model = if (coverUrl.startsWith("http")) LosslessCoverMapper.toGridThumbnailUrl(coverUrl) else coverUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                color = TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = item.mediaType.displayName,
+                                color = TextSecondary,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(if (checked) AccentGold else Color.Transparent)
+                                .border(1.5.dp, if (checked) AccentGold else TextMuted, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (checked) {
+                                Icon(Icons.Default.Check, contentDescription = null, tint = AmoledBlack, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.06f), thickness = 0.5.dp)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.08f), contentColor = TextPrimary),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                ) {
+                    Text("Cancel", fontWeight = FontWeight.SemiBold)
+                }
+                Button(
+                    enabled = selectedIds.isNotEmpty(),
+                    onClick = { onAddSelected(selectedIds) },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = AmoledBlack),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                ) {
+                    Text("Add (${selectedIds.size})", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
