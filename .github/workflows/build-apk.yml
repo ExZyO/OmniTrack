@@ -87,16 +87,28 @@ jobs:
           mkdir -p release-output
           cp app/build/outputs/apk/release/app-release.apk release-output/OmniTrack-${{ steps.release_info.outputs.tag }}.apk
           RELEASE_SHA256=$(sha256sum "release-output/OmniTrack-${{ steps.release_info.outputs.tag }}.apk" | awk '{print $1}')
-          cat <<EOF > release-output/version.json
-          {
-            "version": "${{ steps.release_info.outputs.tag }}",
-            "versionCode": ${{ github.run_number }},
-            "apkUrl": "https://github.com/ExZyO/OmniTrack/releases/download/${{ steps.release_info.outputs.tag }}/OmniTrack-${{ steps.release_info.outputs.tag }}.apk",
-            "apkSha256": "$RELEASE_SHA256",
-            "releaseNotes": "OmniTrack Public release."
+          COMMIT_BODY="$(git log -1 --pretty=%b | sed -e '/./,$!d')"
+          if [ -n "$COMMIT_BODY" ]; then
+            printf '%s\n' "$COMMIT_BODY" > release-output/notes.md
+          else
+            printf 'OmniTrack Public release.\n' > release-output/notes.md
+          fi
+          python3 - "${{ steps.release_info.outputs.tag }}" "${{ github.run_number }}" "$RELEASE_SHA256" <<'PYEOF'
+          import json, sys
+          tag, run_num, sha = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+          with open("release-output/notes.md", "r", encoding="utf-8") as f:
+              notes = f.read().strip()
+          data = {
+              "version": tag,
+              "versionCode": run_num,
+              "apkUrl": f"https://github.com/ExZyO/OmniTrack/releases/download/{tag}/OmniTrack-{tag}.apk",
+              "apkSha256": sha,
+              "releaseNotes": notes,
           }
-          EOF
-          printf 'OmniTrack Public release.\n' > release-output/notes.md
+          with open("release-output/version.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          PYEOF
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

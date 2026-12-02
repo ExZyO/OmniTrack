@@ -27,8 +27,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -454,7 +456,7 @@ fun DetailScreen(
 
     LaunchedEffect(visibleSeasons, uiState.selectedSeasonNumber) {
         if (visibleSeasons.isNotEmpty() && visibleSeasons.none { it.seasonNumber == uiState.selectedSeasonNumber }) {
-            viewModel.selectSeason(visibleSeasons.first().seasonNumber)
+            viewModel.selectSeason(visibleSeasons.first().seasonNumber, isUserAction = false)
         }
     }
     val isReadingType = item?.mediaType == MediaType.MANGA || item?.mediaType == MediaType.NOVEL
@@ -1019,6 +1021,9 @@ fun DetailScreen(
                     presentationSettings.autoCenterCoverWhenNoBanner && !hasAuthenticBanner -> DetailsPagePresentation.CENTERED_COVER
                     else -> presentationSettings.detailsPagePresentation
                 }
+                val jumpDensity = LocalDensity.current
+                val statusBarTopPx = WindowInsets.statusBars.getTop(jumpDensity)
+                val verticalJumpTopClearancePx = statusBarTopPx + with(jumpDensity) { 72.dp.roundToPx() }
                 LazyColumn(
                     state = lazyListState,
                     modifier = Modifier.fillMaxSize()
@@ -1544,7 +1549,20 @@ fun DetailScreen(
                                         { showManageSeasonsSheet = true }
                                     } else null,
                                     linkedSeasonEntities = siblingSeasonEntities,
-                                    currentMediaId = item.id
+                                    currentMediaId = item.id,
+                                    onJumpToVerticalEpisodeOffset = { epOffset ->
+                                        val headerIdx = lazyListState.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { it.key == "series_controls_header" }
+                                            ?.index
+                                        if (headerIdx != null) {
+                                            coroutineScope.launch {
+                                                lazyListState.animateScrollToItem(
+                                                    index = headerIdx + 1 + epOffset,
+                                                    scrollOffset = -verticalJumpTopClearancePx
+                                                )
+                                            }
+                                        }
+                                    }
                                 )
                             }
                         }
