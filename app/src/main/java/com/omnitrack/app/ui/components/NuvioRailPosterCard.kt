@@ -74,7 +74,10 @@ fun NuvioRailPosterCard(
     fanficSiteCode: String? = null,
     fanficRating: String? = null,
     fanficWordCount: Int? = null,
-    fanficIsCrossover: Boolean = false
+    fanficIsCrossover: Boolean = false,
+    useEditorialFallback: Boolean = false,
+    editorialBadge: String? = null,
+    editorialFooter: String? = null
 ) {
     val resolvedHeight = if (cardHeight == Dp.Unspecified) cardWidth * 1.5f else cardHeight
     val perf = LocalPerformanceSettings.current
@@ -132,8 +135,8 @@ fun NuvioRailPosterCard(
             }
             var attemptIndex by remember(imageCandidates) { mutableIntStateOf(0) }
             val imageModel = imageCandidates.getOrNull(attemptIndex)
-            androidx.compose.runtime.LaunchedEffect(imageModel, healedCover, healMediaId, externalHealRequest, isFanfic) {
-                if (!isFanfic && imageModel == null && healedCover == null) {
+            if (!isFanfic && imageModel == null && healedCover == null) {
+                androidx.compose.runtime.LaunchedEffect(healMediaId, externalHealRequest, coverUrl) {
                     if (healMediaId != null && healMediaId > 0L) {
                         CoverAutoHealManager.requestHealLibraryCover(
                             context = context,
@@ -178,6 +181,14 @@ fun NuvioRailPosterCard(
                     isCrossover = fanficIsCrossover,
                     compact = true,
                     isBlurred = false
+                )
+            } else if (useEditorialFallback && imageModel == null) {
+                EditorialTypographicCover(
+                    title = title,
+                    author = fanficAuthor,
+                    badgeLabel = editorialBadge,
+                    footerLabel = editorialFooter,
+                    compact = true
                 )
             } else if (imageModel != null) {
                 AsyncImage(

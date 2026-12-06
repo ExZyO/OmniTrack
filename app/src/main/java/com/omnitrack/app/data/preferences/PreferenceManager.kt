@@ -21,6 +21,7 @@ import com.omnitrack.app.ui.theme.OmniThemeSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -144,10 +145,12 @@ object DiscoverShelfCatalog {
         DiscoverShelfDef("NOVEL:trending_ln", MediaType.NOVEL, "trending_ln", "Trending Light Novels"),
         DiscoverShelfDef("NOVEL:top_rated_ln", MediaType.NOVEL, "top_rated_ln", "Top Rated Light Novels"),
 
-        // Fanfiction (AO3 + Wattpad live shelves)
+        // Fanfiction (AO3 + Wattpad + Asianfanfics live shelves)
         DiscoverShelfDef("ALL:fanfic_trending", MediaType.ALL, "fanfic_trending", "Popular Fanfiction (AO3)"),
         DiscoverShelfDef("FANFICTION:ao3_kudos", MediaType.FANFICTION, "ao3_kudos", "Most Kudosed on AO3"),
         DiscoverShelfDef("FANFICTION:wattpad_fanfic", MediaType.FANFICTION, "wattpad_fanfic", "Popular on Wattpad"),
+        DiscoverShelfDef("FANFICTION:aff_trending", MediaType.FANFICTION, "aff_trending", "Popular on Asianfanfics"),
+        DiscoverShelfDef("FANFICTION:aff_updated", MediaType.FANFICTION, "aff_updated", "Recently Updated on Asianfanfics"),
         DiscoverShelfDef("FANFICTION:ao3_updated", MediaType.FANFICTION, "ao3_updated", "Recently Updated on AO3"),
         DiscoverShelfDef("FANFICTION:ao3_complete", MediaType.FANFICTION, "ao3_complete", "Top Completed Works (20k+)"),
         DiscoverShelfDef("FANFICTION:ao3_crossovers", MediaType.FANFICTION, "ao3_crossovers", "Popular Crossovers"),
@@ -240,12 +243,17 @@ data class DiscoverCustomizationSettings(
     val showSwipeQueueButton: Boolean = true,
     val disabledCategories: Set<String> = emptySet(),
     val disabledShelves: Set<String> = emptySet(),
+    val shelfOrders: Map<String, List<String>> = emptyMap(),
     val universalBannerBlur: HeroBannerBlurLevel = HeroBannerBlurLevel.OFF,
     val categoryBannerBlurOverrides: Map<String, HeroBannerBlurLevel> = emptyMap()
 ) {
     fun resolveBannerBlurDp(mediaType: MediaType?): Int =
         HeroBannerBlurLevel.resolveBlurDp(mediaType, universalBannerBlur, categoryBannerBlurOverrides)
 }
+
+val DEFAULT_ALERT_MEDIA_TYPES = setOf(
+    "ANIME", "SHOW", "MANGA", "NOVEL", "MOVIE", "COMIC", "BOOK", "GAME", "VISUAL_NOVEL"
+)
 
 data class ReleaseAlertSettings(
     val enabled: Boolean = false,
@@ -254,7 +262,8 @@ data class ReleaseAlertSettings(
     val telegramChatId: String = "",
     val currentlyTrackingOnly: Boolean = true,
     val includeArtwork: Boolean = true,
-    val notifiedKeys: Set<String> = emptySet()
+    val notifiedKeys: Set<String> = emptySet(),
+    val enabledMediaTypes: Set<String> = DEFAULT_ALERT_MEDIA_TYPES
 )
 
 enum class DetailsPagePresentation(val displayName: String, val description: String) {
@@ -271,6 +280,85 @@ enum class DetailsPagePresentation(val displayName: String, val description: Str
         }
     }
 }
+
+enum class ExternalLaunchButtonWidth(val displayName: String) {
+    LEFT("Left"),
+    CENTERED("Centered"),
+    FULL_WIDTH("Full Width");
+
+    companion object {
+        fun fromName(name: String?): ExternalLaunchButtonWidth =
+            entries.firstOrNull { it.name == name } ?: CENTERED
+    }
+}
+
+@Serializable
+data class LocalEpubFolderConfig(
+    val id: String,
+    val treeUri: String,
+    val displayName: String,
+    val combineSeries: Boolean = true,
+    val lastScannedMs: Long = 0L,
+    val epubCount: Int = 0
+)
+
+@Serializable
+data class LocalBooksSettings(
+    val folders: List<LocalEpubFolderConfig> = emptyList(),
+    val moonSyncFolderUri: String? = null,
+    val moonSyncFolderName: String? = null,
+    val moonLastSyncedMs: Long = 0L,
+    val autoSyncOnReturn: Boolean = true,
+    val autoLinkOnlineMetadata: Boolean = false,
+    val useArtworkPriorityForLocalBooks: Boolean = true,
+    val preferMoonReader: Boolean = true,
+    val syncMoonShelvesAsCategories: Boolean = false,
+    val hasSeenLocalBooksTutorial: Boolean = false,
+    val hideSyncLoadingBanner: Boolean = false,
+    val moonCreatedCategoryIds: Set<Long> = emptySet()
+)
+
+@Serializable
+data class ChimanewBridgeSettings(
+    val instantChapterSync: Boolean = true,
+    val syncMangaCategoriesOnly: Boolean = true,
+    val keepHighestAcrossDuplicates: Boolean = true,
+    val autoSyncOnStartup: Boolean = true,
+    val lastSyncedMs: Long = 0L,
+    val lastSyncSummary: String = "",
+    val lastStartupError: String? = null,
+    val hasSeenChimanewTutorial: Boolean = false
+)
+
+@Serializable
+data class CatalogAddonCatalogDef(
+    val type: String,
+    val id: String,
+    val name: String,
+    val supportsSearch: Boolean = false,
+    val isSearchOnly: Boolean = false
+)
+
+@Serializable
+data class InstalledCatalogAddon(
+    val id: String,
+    val name: String,
+    val manifestUrl: String,
+    val baseUrl: String,
+    val queryString: String = "",
+    val enabled: Boolean = true,
+    val showOnHome: Boolean = true,
+    val showInDiscover: Boolean = true,
+    val supportsMeta: Boolean = false,
+    val catalogs: List<CatalogAddonCatalogDef> = emptyList()
+)
+
+@Serializable
+data class CatalogAddonsSettings(
+    val addons: List<InstalledCatalogAddon> = emptyList(),
+    val useAddonsForDetailsMeta: Boolean = true,
+    val disabledHomeAddonRailIds: Set<String> = emptySet()
+)
 
 enum class BannerSizing(val displayName: String, val description: String) {
     CINEMA_SHOWCASE("Cinema Showcase Card", "Widescreen 16:9 + Ambient Aura"),
@@ -313,6 +401,7 @@ enum class HomeRowKey(val displayName: String, val description: String) {
     ON_HOLD("On Hold", "Paused entries waiting to be resumed"),
     DROPPED("Dropped", "Titles you decided to stop tracking"),
     CUSTOM_CATEGORIES("Custom Categories", "Horizontal shelves for your visible custom categories"),
+    CATALOG_ADDONS("Catalog Addon Shelves", "Custom catalog rows from your installed addons"),
     DISCOVER_TASTE_MATCHED("Because You Liked", "Personalized picks matched to your highest-rated titles"),
     DISCOVER_TOP_10("Top 10 Today", "Numbered countdown of today's most popular titles"),
     DISCOVER_CRITICS_PICK("Daily Critics' Pick", "Acclaimed spotlight recommendation updated daily"),
@@ -626,6 +715,7 @@ data class ChimanewLibrarySettings(
     val groupAnimeSeasonsInLibrary: Boolean = false,
     val defaultCategoryId: Long? = null,
     val filterGroupsOnly: Boolean = false,
+    val filterLocalEpubsOnly: Boolean = false,
     val groupCardStyle: LibraryGroupCardStyle = LibraryGroupCardStyle.STACK_PEEK,
     val showGroupMediumLabels: Boolean = false,
     val openedGroupGridView: Boolean = false
@@ -730,6 +820,8 @@ class PreferenceManager(private val context: Context) {
         val DETAILS_PAGE_SECTION_ORDER = stringPreferencesKey("details_page_section_order")
         val DETAILS_PAGE_SECTION_ORDER_BY_MEDIA = stringPreferencesKey("details_page_section_order_by_media")
         val EDITIONS_SWITCHER_STYLE = stringPreferencesKey("editions_switcher_style")
+        val SHOW_EXTERNAL_LAUNCH_BUTTON = booleanPreferencesKey("show_external_launch_button")
+        val EXTERNAL_LAUNCH_BUTTON_WIDTH = stringPreferencesKey("external_launch_button_width")
         val CUSTOM_EDITION_LABELS_JSON = stringPreferencesKey("custom_edition_labels_json")
         val CUSTOM_SERIES_SEASON_CONFIGS_JSON = stringPreferencesKey("custom_series_season_configs_json")
         val DISCOVER_LAYOUT_STYLE = stringPreferencesKey("discover_layout_style")
@@ -748,6 +840,7 @@ class PreferenceManager(private val context: Context) {
         val DISCOVER_SHOW_SWIPE_QUEUE = booleanPreferencesKey("discover_show_swipe_queue")
         val DISCOVER_DISABLED_CATEGORIES = stringSetPreferencesKey("discover_disabled_categories")
         val DISCOVER_DISABLED_SHELVES = stringSetPreferencesKey("discover_disabled_shelves")
+        val DISCOVER_SHELF_ORDERS_JSON = stringPreferencesKey("discover_shelf_orders_json")
         val HOME_ROW_ORDER = stringPreferencesKey("home_row_order")
         val HOME_HERO_SOURCE = stringPreferencesKey("home_hero_source")
         val HOME_HERO_SOURCES = stringSetPreferencesKey("home_hero_sources")
@@ -806,6 +899,10 @@ class PreferenceManager(private val context: Context) {
         val CHIMANEW_LIB_DEFAULT_CATEGORY_ID = longPreferencesKey("chimanew_lib_default_category_id")
         val CHIMANEW_CATEGORY_ASSIGNMENTS = stringPreferencesKey("chimanew_category_assignments")
         val LIB_FILTER_GROUPS_ONLY = booleanPreferencesKey("lib_filter_groups_only")
+        val LIB_FILTER_LOCAL_EPUBS_ONLY = booleanPreferencesKey("lib_filter_local_epubs_only")
+        val LOCAL_BOOKS_SETTINGS_JSON = stringPreferencesKey("local_books_settings_json")
+        val CHIMANEW_BRIDGE_SETTINGS_JSON = stringPreferencesKey("chimanew_bridge_settings_json")
+        val CATALOG_ADDONS_SETTINGS_JSON = stringPreferencesKey("catalog_addons_settings_json")
         val LIB_GROUP_CARD_STYLE = stringPreferencesKey("lib_group_card_style")
         val LIB_SHOW_GROUP_MEDIUM_LABELS = booleanPreferencesKey("lib_show_group_medium_labels")
         val LIB_OPENED_GROUP_GRID_VIEW = booleanPreferencesKey("lib_opened_group_grid_view")
@@ -813,6 +910,8 @@ class PreferenceManager(private val context: Context) {
         val PER_GROUP_VIEW_SETTINGS = stringPreferencesKey("per_group_view_settings")
         val PROMPT_CATEGORIES_ON_ADD = booleanPreferencesKey("prompt_categories_on_add")
         val PROMPT_GROUP_ON_ADD = booleanPreferencesKey("prompt_group_on_add")
+        val PROMPT_CATEGORIES_IN_QUEUE = booleanPreferencesKey("prompt_categories_in_queue")
+        val PROMPT_GROUP_IN_QUEUE = booleanPreferencesKey("prompt_group_in_queue")
         val SHOW_HERO_TITLE_LOGOS = booleanPreferencesKey("show_hero_title_logos")
         val HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
         val HAS_ACCEPTED_DANTOTSU_RULES = booleanPreferencesKey("has_accepted_dantotsu_rules")
@@ -827,6 +926,9 @@ class PreferenceManager(private val context: Context) {
         val ALERT_TRACKING_ONLY = booleanPreferencesKey("release_alert_tracking_only")
         val ALERT_INCLUDE_ART = booleanPreferencesKey("release_alert_include_art")
         val ALERT_NOTIFIED_KEYS = stringSetPreferencesKey("release_alert_notified_keys")
+        val ALERT_ENABLED_MEDIA_TYPES = stringSetPreferencesKey("release_alert_enabled_media_types")
+        val LAST_HERO_BANNER_URL = stringPreferencesKey("last_hero_banner_url")
+        val LAST_HERO_LOGO_URL = stringPreferencesKey("last_hero_logo_url")
 
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
@@ -839,6 +941,9 @@ class PreferenceManager(private val context: Context) {
         val IGDB_CLIENT_ID = stringPreferencesKey("igdb_client_id")
         val IGDB_CLIENT_SECRET = stringPreferencesKey("igdb_client_secret")
         val MDBLIST_API_KEY = stringPreferencesKey("mdblist_api_key")
+        val MDBLIST_TRACKER_ENABLED = booleanPreferencesKey("mdblist_tracker_enabled")
+        val CALENDAR_HIDE_DROPPED_ON_HOLD = booleanPreferencesKey("calendar_hide_dropped_on_hold")
+        val LOCAL_EPUB_FILTER_BY_MOON_SHELF = booleanPreferencesKey("local_epub_filter_by_moon_shelf")
         val OMDB_API_KEY = stringPreferencesKey("omdb_api_key")
         val KLIPY_API_KEY = stringPreferencesKey("klipy_api_key")
         val COMIC_VINE_API_KEY = stringPreferencesKey("comic_vine_api_key")
@@ -851,6 +956,7 @@ class PreferenceManager(private val context: Context) {
         val CUSTOM_MAL_CLIENT_ID = stringPreferencesKey("custom_mal_client_id")
         val CUSTOM_SIMKL_CLIENT_ID = stringPreferencesKey("custom_simkl_client_id")
         val CUSTOM_SIMKL_CLIENT_SECRET = stringPreferencesKey("custom_simkl_client_secret")
+        val CUSTOM_MDBLIST_CLIENT_ID = stringPreferencesKey("custom_mdblist_client_id")
 
         val POSTER_WIDTH_DP = intPreferencesKey("poster_card_width_dp")
         val POSTER_CORNER_RADIUS_DP = intPreferencesKey("poster_card_corner_radius_dp")
@@ -913,9 +1019,8 @@ class PreferenceManager(private val context: Context) {
                     DetailsPagePresentation.fromName(it)
                 } ?: DetailsPagePresentation.HERO,
                 autoCenterCoverWhenNoBanner = prefs[PreferencesKeys.AUTO_CENTER_COVER_WHEN_NO_BANNER] ?: true,
-                bannerSizing = prefs[PreferencesKeys.BANNER_SIZING]?.let {
-                    runCatching { BannerSizing.valueOf(it) }.getOrNull()
-                } ?: BannerSizing.FULL_BLEED,
+                // Cinema Showcase was retired; always coerce to Full-Bleed Hero cleanly.
+                bannerSizing = BannerSizing.FULL_BLEED,
                 fallbackBackgroundStyle = prefs[PreferencesKeys.FALLBACK_BACKGROUND_STYLE]?.let {
                     runCatching { FallbackBackgroundStyle.valueOf(it) }.getOrNull()
                 } ?: FallbackBackgroundStyle.CINEMATIC_BLUR,
@@ -990,6 +1095,13 @@ class PreferenceManager(private val context: Context) {
                 showSwipeQueueButton = prefs[PreferencesKeys.DISCOVER_SHOW_SWIPE_QUEUE] ?: true,
                 disabledCategories = prefs[PreferencesKeys.DISCOVER_DISABLED_CATEGORIES] ?: emptySet(),
                 disabledShelves = prefs[PreferencesKeys.DISCOVER_DISABLED_SHELVES] ?: emptySet(),
+                shelfOrders = prefs[PreferencesKeys.DISCOVER_SHELF_ORDERS_JSON]
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { raw ->
+                        runCatching {
+                            kotlinx.serialization.json.Json.decodeFromString<Map<String, List<String>>>(raw)
+                        }.getOrDefault(emptyMap())
+                    } ?: emptyMap(),
                 universalBannerBlur = HeroBannerBlurLevel.fromName(prefs[PreferencesKeys.UNIVERSAL_HERO_BANNER_BLUR]),
                 categoryBannerBlurOverrides = HeroBannerBlurLevel.parseOverrides(prefs[PreferencesKeys.CATEGORY_HERO_BANNER_BLUR_OVERRIDES])
             )
@@ -1079,6 +1191,30 @@ class PreferenceManager(private val context: Context) {
         }
     }
 
+    suspend fun setDiscoverShelvesEnabled(shelfIds: List<String>, enabled: Boolean) {
+        if (shelfIds.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val current = (prefs[PreferencesKeys.DISCOVER_DISABLED_SHELVES] ?: emptySet()).toMutableSet()
+            if (enabled) current.removeAll(shelfIds.toSet()) else current.addAll(shelfIds)
+            prefs[PreferencesKeys.DISCOVER_DISABLED_SHELVES] = current
+        }
+    }
+
+    suspend fun setDiscoverShelfOrder(category: MediaType, orderedIds: List<String>) {
+        context.dataStore.edit { prefs ->
+            val currentMap = prefs[PreferencesKeys.DISCOVER_SHELF_ORDERS_JSON]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { raw ->
+                    runCatching {
+                        kotlinx.serialization.json.Json.decodeFromString<Map<String, List<String>>>(raw)
+                    }.getOrDefault(emptyMap())
+                }?.toMutableMap() ?: mutableMapOf()
+            currentMap[category.name] = orderedIds.distinct()
+            prefs[PreferencesKeys.DISCOVER_SHELF_ORDERS_JSON] =
+                kotlinx.serialization.json.Json.encodeToString(currentMap)
+        }
+    }
+
     suspend fun resetDiscoverDefaults() {
         context.dataStore.edit { prefs ->
             prefs[PreferencesKeys.DISCOVER_LAYOUT_STYLE] = DiscoverLayoutStyle.EDITORIAL_SPOTLIGHT.name
@@ -1097,6 +1233,7 @@ class PreferenceManager(private val context: Context) {
             prefs[PreferencesKeys.DISCOVER_SHOW_SWIPE_QUEUE] = true
             prefs[PreferencesKeys.DISCOVER_DISABLED_CATEGORIES] = emptySet()
             prefs[PreferencesKeys.DISCOVER_DISABLED_SHELVES] = emptySet()
+            prefs.remove(PreferencesKeys.DISCOVER_SHELF_ORDERS_JSON)
         }
     }
 
@@ -1794,6 +1931,28 @@ class PreferenceManager(private val context: Context) {
         }
     }
 
+    val showExternalLaunchButton: Flow<Boolean> = context.dataStore.data
+        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+        .map { prefs -> prefs[PreferencesKeys.SHOW_EXTERNAL_LAUNCH_BUTTON] ?: false }
+        .distinctUntilChanged()
+
+    suspend fun setShowExternalLaunchButton(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.SHOW_EXTERNAL_LAUNCH_BUTTON] = enabled
+        }
+    }
+
+    val externalLaunchButtonWidth: Flow<ExternalLaunchButtonWidth> = context.dataStore.data
+        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+        .map { prefs -> ExternalLaunchButtonWidth.fromName(prefs[PreferencesKeys.EXTERNAL_LAUNCH_BUTTON_WIDTH]) }
+        .distinctUntilChanged()
+
+    suspend fun setExternalLaunchButtonWidth(width: ExternalLaunchButtonWidth) {
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.EXTERNAL_LAUNCH_BUTTON_WIDTH] = width.name
+        }
+    }
+
     val customEditionLabels: Flow<Map<Long, String>> = context.dataStore.data
         .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
         .map { prefs ->
@@ -2226,6 +2385,7 @@ class PreferenceManager(private val context: Context) {
                 groupAnimeSeasonsInLibrary = prefs[PreferencesKeys.CHIMANEW_LIB_GROUP_ANIME_SEASONS] ?: false,
                 defaultCategoryId = rawDefCat?.takeIf { it > 0L },
                 filterGroupsOnly = prefs[PreferencesKeys.LIB_FILTER_GROUPS_ONLY] ?: false,
+                filterLocalEpubsOnly = prefs[PreferencesKeys.LIB_FILTER_LOCAL_EPUBS_ONLY] ?: false,
                 groupCardStyle = LibraryGroupCardStyle.fromName(prefs[PreferencesKeys.LIB_GROUP_CARD_STYLE]),
                 showGroupMediumLabels = prefs[PreferencesKeys.LIB_SHOW_GROUP_MEDIUM_LABELS] ?: false,
                 openedGroupGridView = prefs[PreferencesKeys.LIB_OPENED_GROUP_GRID_VIEW] ?: false
@@ -2334,11 +2494,99 @@ class PreferenceManager(private val context: Context) {
             it[PreferencesKeys.CHIMANEW_LIB_FILTER_CAT_INC] = emptySet()
             it[PreferencesKeys.CHIMANEW_LIB_FILTER_CAT_EXC] = emptySet()
             it[PreferencesKeys.LIB_FILTER_GROUPS_ONLY] = false
+            it[PreferencesKeys.LIB_FILTER_LOCAL_EPUBS_ONLY] = false
         }
     }
 
     suspend fun setFilterGroupsOnly(enabled: Boolean) {
         context.dataStore.edit { it[PreferencesKeys.LIB_FILTER_GROUPS_ONLY] = enabled }
+    }
+
+    suspend fun setFilterLocalEpubsOnly(enabled: Boolean) {
+        context.dataStore.edit { it[PreferencesKeys.LIB_FILTER_LOCAL_EPUBS_ONLY] = enabled }
+    }
+
+    val localBooksSettings: Flow<LocalBooksSettings> = context.dataStore.data
+        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+        .map { prefs ->
+            val raw = prefs[PreferencesKeys.LOCAL_BOOKS_SETTINGS_JSON].orEmpty()
+            val resolved = if (raw.isBlank()) LocalBooksSettings()
+            else runCatching {
+                kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
+                    .decodeFromString<LocalBooksSettings>(raw)
+            }.getOrDefault(LocalBooksSettings())
+            cachedLocalBooksSettings = resolved
+            resolved
+        }
+        .distinctUntilChanged()
+
+    suspend fun updateLocalBooksSettings(transform: (LocalBooksSettings) -> LocalBooksSettings) {
+        val codec = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
+        context.dataStore.edit { prefs ->
+            val raw = prefs[PreferencesKeys.LOCAL_BOOKS_SETTINGS_JSON].orEmpty()
+            val current = if (raw.isBlank()) LocalBooksSettings()
+            else runCatching { codec.decodeFromString<LocalBooksSettings>(raw) }.getOrDefault(LocalBooksSettings())
+            val next = transform(current)
+            cachedLocalBooksSettings = next
+            prefs[PreferencesKeys.LOCAL_BOOKS_SETTINGS_JSON] = codec.encodeToString(LocalBooksSettings.serializer(), next)
+        }
+    }
+
+    val chimanewBridgeSettings: Flow<ChimanewBridgeSettings> = context.dataStore.data
+        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+        .map { prefs ->
+            val raw = prefs[PreferencesKeys.CHIMANEW_BRIDGE_SETTINGS_JSON].orEmpty()
+            if (raw.isBlank()) ChimanewBridgeSettings()
+            else runCatching {
+                kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
+                    .decodeFromString<ChimanewBridgeSettings>(raw)
+            }.getOrDefault(ChimanewBridgeSettings())
+        }
+        .distinctUntilChanged()
+
+    suspend fun updateChimanewBridgeSettings(transform: (ChimanewBridgeSettings) -> ChimanewBridgeSettings) {
+        val codec = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
+        context.dataStore.edit { prefs ->
+            val raw = prefs[PreferencesKeys.CHIMANEW_BRIDGE_SETTINGS_JSON].orEmpty()
+            val current = if (raw.isBlank()) ChimanewBridgeSettings()
+            else runCatching { codec.decodeFromString<ChimanewBridgeSettings>(raw) }.getOrDefault(ChimanewBridgeSettings())
+            val next = transform(current)
+            prefs[PreferencesKeys.CHIMANEW_BRIDGE_SETTINGS_JSON] = codec.encodeToString(ChimanewBridgeSettings.serializer(), next)
+        }
+    }
+
+    val catalogAddonsSettings: Flow<CatalogAddonsSettings> = context.dataStore.data
+        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+        .map { prefs ->
+            val raw = prefs[PreferencesKeys.CATALOG_ADDONS_SETTINGS_JSON].orEmpty()
+            if (raw.isBlank()) CatalogAddonsSettings()
+            else runCatching {
+                kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
+                    .decodeFromString<CatalogAddonsSettings>(raw)
+            }.getOrDefault(CatalogAddonsSettings())
+        }
+        .distinctUntilChanged()
+
+    suspend fun updateCatalogAddonsSettings(transform: (CatalogAddonsSettings) -> CatalogAddonsSettings) {
+        val codec = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
+        context.dataStore.edit { prefs ->
+            val raw = prefs[PreferencesKeys.CATALOG_ADDONS_SETTINGS_JSON].orEmpty()
+            val current = if (raw.isBlank()) CatalogAddonsSettings()
+            else runCatching { codec.decodeFromString<CatalogAddonsSettings>(raw) }.getOrDefault(CatalogAddonsSettings())
+            val next = transform(current)
+            prefs[PreferencesKeys.CATALOG_ADDONS_SETTINGS_JSON] = codec.encodeToString(CatalogAddonsSettings.serializer(), next)
+        }
+    }
+
+    suspend fun setHomeAddonRailEnabled(railId: String, enabled: Boolean) {
+        updateCatalogAddonsSettings { current ->
+            val nextDisabled = if (enabled) {
+                current.disabledHomeAddonRailIds - railId
+            } else {
+                current.disabledHomeAddonRailIds + railId
+            }
+            current.copy(disabledHomeAddonRailIds = nextDisabled)
+        }
     }
 
     suspend fun setLibraryGroupCardStyle(style: LibraryGroupCardStyle) {
@@ -2462,6 +2710,26 @@ class PreferenceManager(private val context: Context) {
     suspend fun setPromptGroupOnAdd(enabled: Boolean) {
         cachedPromptGroupOnAdd = enabled
         context.dataStore.edit { it[PreferencesKeys.PROMPT_GROUP_ON_ADD] = enabled }
+    }
+
+    val promptCategoriesInQueue: Flow<Boolean> = context.dataStore.data
+        .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+        .map { (it[PreferencesKeys.PROMPT_CATEGORIES_IN_QUEUE] ?: true).also { v -> cachedPromptCategoriesInQueue = v } }
+        .distinctUntilChanged()
+
+    suspend fun setPromptCategoriesInQueue(enabled: Boolean) {
+        cachedPromptCategoriesInQueue = enabled
+        context.dataStore.edit { it[PreferencesKeys.PROMPT_CATEGORIES_IN_QUEUE] = enabled }
+    }
+
+    val promptGroupInQueue: Flow<Boolean> = context.dataStore.data
+        .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+        .map { (it[PreferencesKeys.PROMPT_GROUP_IN_QUEUE] ?: true).also { v -> cachedPromptGroupInQueue = v } }
+        .distinctUntilChanged()
+
+    suspend fun setPromptGroupInQueue(enabled: Boolean) {
+        cachedPromptGroupInQueue = enabled
+        context.dataStore.edit { it[PreferencesKeys.PROMPT_GROUP_IN_QUEUE] = enabled }
     }
 
     val showHeroTitleLogos: Flow<Boolean> = context.dataStore.data
@@ -2899,7 +3167,8 @@ class PreferenceManager(private val context: Context) {
                 telegramChatId = prefs[PreferencesKeys.ALERT_TELEGRAM_CHAT_ID].orEmpty(),
                 currentlyTrackingOnly = prefs[PreferencesKeys.ALERT_TRACKING_ONLY] ?: true,
                 includeArtwork = prefs[PreferencesKeys.ALERT_INCLUDE_ART] ?: true,
-                notifiedKeys = prefs[PreferencesKeys.ALERT_NOTIFIED_KEYS] ?: emptySet()
+                notifiedKeys = prefs[PreferencesKeys.ALERT_NOTIFIED_KEYS] ?: emptySet(),
+                enabledMediaTypes = prefs[PreferencesKeys.ALERT_ENABLED_MEDIA_TYPES] ?: DEFAULT_ALERT_MEDIA_TYPES
             )
         }
         .distinctUntilChanged()
@@ -2910,7 +3179,8 @@ class PreferenceManager(private val context: Context) {
         telegramBotToken: String? = null,
         telegramChatId: String? = null,
         currentlyTrackingOnly: Boolean? = null,
-        includeArtwork: Boolean? = null
+        includeArtwork: Boolean? = null,
+        enabledMediaTypes: Set<String>? = null
     ) {
         context.dataStore.edit { prefs ->
             enabled?.let { prefs[PreferencesKeys.ALERT_ENABLED] = it }
@@ -2919,7 +3189,95 @@ class PreferenceManager(private val context: Context) {
             telegramChatId?.let { prefs[PreferencesKeys.ALERT_TELEGRAM_CHAT_ID] = it.trim() }
             currentlyTrackingOnly?.let { prefs[PreferencesKeys.ALERT_TRACKING_ONLY] = it }
             includeArtwork?.let { prefs[PreferencesKeys.ALERT_INCLUDE_ART] = it }
+            enabledMediaTypes?.let { prefs[PreferencesKeys.ALERT_ENABLED_MEDIA_TYPES] = it }
         }
+    }
+
+    val calendarHideDroppedAndOnHold: Flow<Boolean> = context.dataStore.data
+        .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+        .map { prefs -> prefs[PreferencesKeys.CALENDAR_HIDE_DROPPED_ON_HOLD] ?: false }
+        .distinctUntilChanged()
+
+    suspend fun setCalendarHideDroppedAndOnHold(hide: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.CALENDAR_HIDE_DROPPED_ON_HOLD] = hide
+        }
+    }
+
+    val mdblistTrackerEnabled: Flow<Boolean> = context.dataStore.data
+        .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+        .map { prefs ->
+            val enabled = prefs[PreferencesKeys.MDBLIST_TRACKER_ENABLED] ?: false
+            cachedMdblistTrackerEnabled = enabled
+            enabled
+        }
+        .distinctUntilChanged()
+
+    suspend fun setMdblistTrackerEnabled(enabled: Boolean) {
+        cachedMdblistTrackerEnabled = enabled
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.MDBLIST_TRACKER_ENABLED] = enabled
+        }
+    }
+
+    val localEpubFilterByMoonShelf: Flow<Boolean> = context.dataStore.data
+        .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+        .map { prefs -> prefs[PreferencesKeys.LOCAL_EPUB_FILTER_BY_MOON_SHELF] ?: false }
+        .distinctUntilChanged()
+
+    suspend fun setLocalEpubFilterByMoonShelf(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.LOCAL_EPUB_FILTER_BY_MOON_SHELF] = enabled
+        }
+    }
+
+    suspend fun saveLastHeroSnapshot(bannerUrl: String?, logoUrl: String?) {
+        val cleanBanner = bannerUrl?.trim().orEmpty()
+        val cleanLogo = logoUrl?.trim().orEmpty()
+        if (cleanBanner == cachedLastHeroBannerUrl && cleanLogo == cachedLastHeroLogoUrl) return
+        if (cleanBanner.isNotBlank()) cachedLastHeroBannerUrl = cleanBanner
+        if (cleanLogo.isNotBlank()) cachedLastHeroLogoUrl = cleanLogo
+        context.dataStore.edit { prefs ->
+            if (cleanBanner.isNotBlank()) prefs[PreferencesKeys.LAST_HERO_BANNER_URL] = cleanBanner
+            if (cleanLogo.isNotBlank()) prefs[PreferencesKeys.LAST_HERO_LOGO_URL] = cleanLogo
+        }
+    }
+
+    suspend fun clearHeroClearLogos() {
+        cachedHeroClearLogos = emptyMap()
+        cachedLastHeroLogoUrl = ""
+        context.dataStore.edit { prefs ->
+            prefs.remove(PreferencesKeys.HERO_CLEAR_LOGO_CACHE)
+            prefs.remove(PreferencesKeys.LAST_HERO_LOGO_URL)
+        }
+    }
+
+    val customMdblistClientId: Flow<String> = context.dataStore.data
+        .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+        .map { prefs ->
+            val v = prefs[PreferencesKeys.CUSTOM_MDBLIST_CLIENT_ID].orEmpty()
+            cachedCustomMdblistClientId = v
+            v
+        }
+
+    suspend fun updateCustomMdblistClientId(clientId: String) {
+        val clean = clientId.trim()
+        cachedCustomMdblistClientId = clean
+        context.dataStore.edit { prefs ->
+            if (clean.isBlank()) prefs.remove(PreferencesKeys.CUSTOM_MDBLIST_CLIENT_ID)
+            else prefs[PreferencesKeys.CUSTOM_MDBLIST_CLIENT_ID] = clean
+        }
+    }
+
+    suspend fun loadLastHeroSnapshot(): Pair<String, String> {
+        val prefs = context.dataStore.data
+            .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+            .first()
+        val banner = prefs[PreferencesKeys.LAST_HERO_BANNER_URL].orEmpty()
+        val logo = prefs[PreferencesKeys.LAST_HERO_LOGO_URL].orEmpty()
+        if (banner.isNotBlank()) cachedLastHeroBannerUrl = banner
+        if (logo.isNotBlank()) cachedLastHeroLogoUrl = logo
+        return banner to logo
     }
 
     suspend fun recordNotifiedReleaseKeys(newKeys: Set<String>) {
@@ -2938,6 +3296,18 @@ class PreferenceManager(private val context: Context) {
 
         @Volatile
         var cachedHomeHeroSettings: HomeHeroSettings = HomeHeroSettings()
+
+        @Volatile
+        var cachedLastHeroBannerUrl: String = ""
+
+        @Volatile
+        var cachedLastHeroLogoUrl: String = ""
+
+        @Volatile
+        var cachedMdblistTrackerEnabled: Boolean = false
+
+        @Volatile
+        var cachedStartupSummaries: List<com.omnitrack.app.data.db.dto.MediaCardSummary> = emptyList()
 
         @Volatile
         var cachedHomeRows: List<HomeRowItem> = HomeLayoutDefaults.defaultRows
@@ -2982,6 +3352,12 @@ class PreferenceManager(private val context: Context) {
         var cachedPromptGroupOnAdd: Boolean = true
 
         @Volatile
+        var cachedPromptCategoriesInQueue: Boolean = true
+
+        @Volatile
+        var cachedPromptGroupInQueue: Boolean = true
+
+        @Volatile
         var cachedShowHeroTitleLogos: Boolean = true
 
         @Volatile
@@ -3003,6 +3379,9 @@ class PreferenceManager(private val context: Context) {
         var cachedFanficNsfwFilterMode: VnNsfwFilterMode = VnNsfwFilterMode.BLUR_TAP
 
         @Volatile
+        var cachedLocalBooksSettings: LocalBooksSettings = LocalBooksSettings()
+
+        @Volatile
         var cachedSteamGridDbApiKey: String = ""
 
         @Volatile
@@ -3010,6 +3389,12 @@ class PreferenceManager(private val context: Context) {
 
         @Volatile
         var cachedMdblistApiKey: String = ""
+
+        @Volatile
+        var cachedMdblistAccessToken: String = ""
+
+        @Volatile
+        var cachedCustomMdblistClientId: String = ""
 
         @Volatile
         var cachedOmdbApiKey: String = ""
@@ -3074,8 +3459,8 @@ class PreferenceManager(private val context: Context) {
             MediaType.ANIME -> listOf("AniList GraphQL", "TMDb", "Bangumi", "Kitsu", "MangaDex API")
             MediaType.MANGA -> listOf("MangaDex API", "AniList GraphQL", "BookWalker", "Comick", "Naver", "Kuaikan", "Bangumi", "Kitsu", "MyAnimeList")
             MediaType.COMIC -> listOf("Comic Vine", "Metron", "Apple Books", "Open Library")
-            MediaType.NOVEL -> listOf("BookWalker", "AniList GraphQL", "Apple Books", "Hardcover", "Open Library", "Google Books", "Bangumi", "MangaDex API", "RanobeDB", "Naver", "Kuaikan", "Kitsu", "MyAnimeList")
-            MediaType.BOOK -> listOf("Apple Books", "Hardcover", "Open Library", "Wikimedia Commons", "Google Books")
+            MediaType.NOVEL -> listOf("BookWalker", "AniList GraphQL", "Apple Books", "Hardcover", "Open Library", "Google Books", "Bangumi", "MangaDex API", "RanobeDB", "Naver", "Kuaikan", "Kitsu", "MyAnimeList", "Local EPUB")
+            MediaType.BOOK -> listOf("Apple Books", "Hardcover", "Open Library", "Wikimedia Commons", "Google Books", "Local EPUB")
             MediaType.SHOW -> listOf("TMDb", "TheTVDB", "TVMaze", "Bangumi")
             MediaType.MOVIE -> listOf("TMDb", "RPDB", "Bangumi")
             MediaType.GAME -> listOf("SteamGridDB", "IGDB", "Steam", "Bangumi")

@@ -80,6 +80,11 @@ fun AddToLibraryOrganizeSheet(
     groups: List<LibraryGroupEntity>,
     initialGroupIds: Set<Long> = emptySet(),
     dismissLabel: String = "Skip",
+    isFromDiscoveryQueue: Boolean = false,
+    promptCategoriesInQueue: Boolean = true,
+    promptGroupInQueue: Boolean = true,
+    onTogglePromptCategoriesInQueue: ((Boolean) -> Unit)? = null,
+    onTogglePromptGroupInQueue: ((Boolean) -> Unit)? = null,
     onCreateCategory: (String, (Long) -> Unit) -> Unit,
     onCreateGroup: (String, (Long) -> Unit) -> Unit,
     onConfirm: (selectedCategoryIds: Set<Long>, selectedGroupIds: Set<Long>) -> Unit,
@@ -167,6 +172,57 @@ fun AddToLibraryOrganizeSheet(
                         contentDescription = if (showSearch) "Close Search" else "Search Categories and Groups",
                         tint = if (showSearch) AccentGold else TextSecondary
                     )
+                }
+            }
+
+            if (isFromDiscoveryQueue && (onTogglePromptCategoriesInQueue != null || onTogglePromptGroupInQueue != null)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onTogglePromptCategoriesInQueue != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (promptCategoriesInQueue) AccentGold.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f))
+                                .border(
+                                    width = 0.6.dp,
+                                    color = if (promptCategoriesInQueue) AccentGold.copy(alpha = 0.5f) else GlassBorder,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable { onTogglePromptCategoriesInQueue(!promptCategoriesInQueue) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "Queue Categories: ${if (promptCategoriesInQueue) "ON" else "OFF"}",
+                                color = if (promptCategoriesInQueue) AccentGold else TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    if (onTogglePromptGroupInQueue != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (promptGroupInQueue) AccentGold.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f))
+                                .border(
+                                    width = 0.6.dp,
+                                    color = if (promptGroupInQueue) AccentGold.copy(alpha = 0.5f) else GlassBorder,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable { onTogglePromptGroupInQueue(!promptGroupInQueue) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "Queue Groups: ${if (promptGroupInQueue) "ON" else "OFF"}",
+                                color = if (promptGroupInQueue) AccentGold else TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
 

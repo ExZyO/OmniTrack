@@ -7,11 +7,16 @@ import android.view.View
 import android.view.ViewTreeObserver
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -88,9 +93,29 @@ class MainActivity : ComponentActivity() {
         setContent {
             val themeSettings by app.preferenceManager.themeSettings.collectAsState(initial = PreferenceManager.cachedThemeSettings)
             val perfSettings by app.preferenceManager.performanceSettings.collectAsState(initial = PreferenceManager.cachedPerformanceSettings)
+            val localBooksSettings by app.preferenceManager.localBooksSettings.collectAsState(
+                initial = com.omnitrack.app.data.preferences.LocalBooksSettings()
+            )
+            val activeSyncTasks by com.omnitrack.app.data.sync.GlobalSyncStatusManager.activeTasks.collectAsState()
+            val visibleSyncTasks = if (localBooksSettings.hideSyncLoadingBanner) {
+                activeSyncTasks.filter { it.isError }
+            } else {
+                activeSyncTasks
+            }
+            val hasSyncBanner = visibleSyncTasks.isNotEmpty()
+            val hasLightSyncBanner = visibleSyncTasks.lastOrNull()?.let { !it.isError } == true
             val resolvedStart by startDestinationState
             LaunchedEffect(themeSettings) {
                 OmniThemeState.apply(themeSettings)
+            }
+            LaunchedEffect(hasLightSyncBanner) {
+                val darkNav = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                val statusStyle = if (hasLightSyncBanner) {
+                    SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK)
+                } else {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = statusStyle, navigationBarStyle = darkNav)
             }
             OmniTrackTheme {
                 CompositionLocalProvider(LocalPerformanceSettings provides perfSettings) {
@@ -103,11 +128,23 @@ class MainActivity : ComponentActivity() {
                         )
                     } else {
                         val navController = rememberNavController()
-                        OmniTrackNavigation(
-                            navController = navController,
-                            repository = app.repository,
-                            startDestination = startDest
-                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            com.omnitrack.app.ui.components.GlobalSyncBanner(activeTasks = visibleSyncTasks)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .then(
+                                        if (hasSyncBanner) Modifier.consumeWindowInsets(WindowInsets.statusBars)
+                                        else Modifier
+                                    )
+                            ) {
+                                OmniTrackNavigation(
+                                    navController = navController,
+                                    repository = app.repository,
+                                    startDestination = startDest
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -121,17 +158,46 @@ class MainActivity : ComponentActivity() {
         }
         lifecycleScope.launch(Dispatchers.IO) {
             var computedStart = Routes.HOME
-            withTimeoutOrNull(450L) {
+            withTimeoutOrNull(550L) {
                 coroutineScope {
                     launch { runCatching { app.preferenceManager.themeSettings.firstOrNull() } }
                     launch { runCatching { app.preferenceManager.homeHeroSettings.firstOrNull() } }
                     launch { runCatching { app.preferenceManager.presentationSettings.firstOrNull() } }
                     launch { runCatching { app.preferenceManager.homeRowOrder.firstOrNull() } }
                     launch { runCatching { app.preferenceManager.performanceSettings.firstOrNull() } }
+                    launch {
+                        runCatching {
+                            val (heroBanner, heroLogo) = app.preferenceManager.loadLastHeroSnapshot()
+                            val loader = coil3.SingletonImageLoader.get(applicationContext)
+                            val dm = resources.displayMetrics
+                            val targetW = dm.widthPixels.coerceAtLeast(720)
+                            val targetH = (404f * dm.density).toInt().coerceAtLeast(600)
+                            if (heroBanner.isNotBlank()) {
+                                val model = com.omnitrack.app.data.artwork.ArtworkModelResolver.toCoilModel(heroBanner) ?: heroBanner
+                                loader.execute(
+                                    coil3.request.ImageRequest.Builder(applicationContext)
+                                        .data(model)
+                                        .size(targetW, targetH)
+                                        .memoryCacheKey("hero_slide_0:$heroBanner")
+                                        .build()
+                                )
+                            }
+                            if (heroLogo.isNotBlank()) {
+                                loader.execute(
+                                    coil3.request.ImageRequest.Builder(applicationContext)
+                                        .data(heroLogo)
+                                        .build()
+                                )
+                            }
+                        }
+                    }
                     val onboardingCheck = launch {
                         runCatching {
                             val completed = app.preferenceManager.hasCompletedOnboarding.firstOrNull() ?: false
                             val summaries = app.repository.getAllMediaSummaries().firstOrNull().orEmpty()
+                            if (summaries.isNotEmpty()) {
+                                PreferenceManager.cachedStartupSummaries = summaries
+                            }
                             computedStart = if (!completed && summaries.isEmpty()) {
                                 Routes.ONBOARDING
                             } else {
@@ -157,7 +223,7 @@ class MainActivity : ComponentActivity() {
                 startDestinationState.value = Routes.HOME
             }
             markStartupReady()
-        }, 450L)
+        }, 550L)
         contentView?.viewTreeObserver?.addOnPreDrawListener(
             object : ViewTreeObserver.OnPreDrawListener {
                 override fun onPreDraw(): Boolean {
@@ -214,6 +280,7 @@ class MainActivity : ComponentActivity() {
         }
 
         if (service.isBlank()) return
+        if (service == "mdblist-done") return
         val tokenManager = app.trackerTokenManager
         val normalizedService = when (service) {
             "myanimelist" -> "mal"
@@ -275,7 +342,7 @@ class MainActivity : ComponentActivity() {
             }
 
             // OAuth2 CSRF state verification for authorization-code redirects
-            val authCodeServices = setOf("mal", "myanimelist", "trakt", "bangumi", "bgm", "comick")
+            val authCodeServices = setOf("mal", "myanimelist", "trakt", "bangumi", "bgm", "comick", "mdblist")
             if (!code.isNullOrBlank() && service in authCodeServices) {
                 val expectedState = TrackerAccountVerifier.pendingOAuthState?.takeIf { it.isNotBlank() }
                     ?: tokenManager.getOAuthState()
@@ -457,6 +524,46 @@ class MainActivity : ComponentActivity() {
                             tokenManager.saveTraktVerifier(null)
                         } catch (_: Exception) {}
                     }
+                    "mdblist" -> {
+                        try {
+                            val effectiveClientId = TrackerAccountVerifier.MDBLIST_CLIENT_ID.trim()
+                            val verifier = TrackerAccountVerifier.pendingMdblistVerifier?.takeIf { it.isNotBlank() }
+                                ?: tokenManager.getMdblistVerifier().orEmpty()
+                            val form = FormBody.Builder()
+                                .add("grant_type", "authorization_code")
+                                .add("client_id", effectiveClientId)
+                                .add("code", code)
+                                .add("redirect_uri", "omnitrack://auth/mdblist")
+                                .add("code_verifier", verifier)
+                                .build()
+                            val req = Request.Builder()
+                                .url("https://api.mdblist.com/oauth/token/")
+                                .header("Accept", "application/json")
+                                .header("User-Agent", "OmniTrack/1.0 (Android)")
+                                .post(form)
+                                .build()
+                            client.newCall(req).execute().use { resp ->
+                                val body = resp.body?.string().orEmpty()
+                                if (resp.isSuccessful) {
+                                    val parsed = Json { ignoreUnknownKeys = true }.parseToJsonElement(body) as? JsonObject
+                                    finalAccessToken = (parsed?.get("access_token") as? JsonPrimitive)
+                                        ?.takeIf { it !is JsonNull }
+                                        ?.contentOrNull
+                                    finalRefreshToken = (parsed?.get("refresh_token") as? JsonPrimitive)
+                                        ?.takeIf { it !is JsonNull }
+                                        ?.contentOrNull
+                                        ?: finalRefreshToken
+                                } else {
+                                    AppLogger.w("OAuth", "MDBList token exchange failed: HTTP ${resp.code} body=${body.take(200)}")
+                                }
+                            }
+                        } catch (e: Exception) {
+                            AppLogger.e("OAuth", "Exception during MDBList token exchange", e)
+                        } finally {
+                            TrackerAccountVerifier.pendingMdblistVerifier = null
+                            tokenManager.saveMdblistVerifier(null)
+                        }
+                    }
                 }
             }
 
@@ -472,6 +579,10 @@ class MainActivity : ComponentActivity() {
                     "bangumi", "bgm" -> tokenManager.saveBangumiTokens(tokenToSave, finalRefreshToken)
                     "tmdb" -> tokenManager.saveTmdbToken(tokenToSave)
                     "igdb" -> tokenManager.saveIgdbToken(tokenToSave)
+                    "mdblist" -> {
+                        tokenManager.saveMdblistTokens(tokenToSave, finalRefreshToken)
+                        (application as OmniTrackApplication).preferenceManager.setMdblistTrackerEnabled(true)
+                    }
                 }
 
                 launch(Dispatchers.Main) {

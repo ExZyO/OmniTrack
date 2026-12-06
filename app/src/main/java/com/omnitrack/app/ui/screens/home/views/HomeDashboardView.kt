@@ -138,7 +138,10 @@ import com.omnitrack.app.data.preferences.PreferenceManager
 import com.omnitrack.app.data.preferences.PreferredTitleLanguage
 import com.omnitrack.app.data.preferences.heroRatingsCacheKey
 import com.omnitrack.app.data.search.SearchResultItem
+import com.omnitrack.app.ui.components.EditorialTypographicCover
 import com.omnitrack.app.ui.components.FanficTypographicCover
+import com.omnitrack.app.ui.components.resolveEditorialCoverBadge
+import com.omnitrack.app.ui.components.shouldUseEditorialCoverFallback
 import com.omnitrack.app.ui.components.focusedAlignment
 import com.omnitrack.app.ui.components.HERO_BACKGROUND_PARALLAX
 import com.omnitrack.app.ui.components.HERO_CONTENT_PARALLAX
@@ -195,13 +198,19 @@ private fun HomeHeroSlide.slideKey(): String = when (this) {
 
 private fun HomeHeroSlide.toLogoLookupPair(): Pair<String, MediaItemEntity>? = when (this) {
     is HomeHeroSlide.LocalSlide -> {
-        if (!item.clearartUrl.isNullOrBlank()) null
+        val pref = com.omnitrack.app.data.preferences.PreferenceManager.cachedPreferredTitleLanguage
+        val isUpgradableTmdbLogo = (item.mediaType == MediaType.SHOW || item.mediaType == MediaType.MOVIE) &&
+            pref != com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE &&
+            item.clearartUrl?.contains("image.tmdb.org", ignoreCase = true) == true
+        if (!item.clearartUrl.isNullOrBlank() && !isUpgradableTmdbLogo) null
         else slideKey() to MediaItemEntity(
             id = item.id,
             title = item.title,
             mediaType = item.mediaType,
             coverUrl = item.coverUrl,
             bannerUrl = item.bannerUrl,
+            clearartUrl = item.clearartUrl,
+            imdbId = item.imdbId,
             tmdbId = item.tmdbId,
             anilistId = item.anilistId,
             malId = item.malId
@@ -228,6 +237,7 @@ fun HomeDashboardView(
     onMarkCompleted: (MediaCardSummary) -> Unit,
     onSetStatus: (MediaCardSummary, TrackingStatus) -> Unit,
     onAddSearchItem: (SearchResultItem) -> Unit,
+    onAddFromQueue: ((SearchResultItem) -> Unit)? = null,
     onRequestDiscoverShelf: (HomeRowKey) -> Unit,
     onLoadMoreDiscoverShelf: (HomeRowKey) -> Unit = {},
     onOpenCalendar: () -> Unit,
@@ -266,6 +276,14 @@ fun HomeDashboardView(
     val hiddenRatingSourcesMap by remember(heroPrefManager) {
         heroPrefManager?.hiddenRatingSourcesMap ?: kotlinx.coroutines.flow.flowOf(emptyMap())
     }.collectAsState(initial = emptyMap())
+    val homeAddonRails by remember(homeViewModel) {
+        homeViewModel?.addonRails ?: kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val catalogAddonsSettings by remember(heroPrefManager) {
+        heroPrefManager?.catalogAddonsSettings ?: kotlinx.coroutines.flow.flowOf(
+            com.omnitrack.app.data.preferences.CatalogAddonsSettings()
+        )
+    }.collectAsState(initial = com.omnitrack.app.data.preferences.CatalogAddonsSettings())
     val showHeroTitleLogos by remember(heroPrefManager) {
         heroPrefManager?.showHeroTitleLogos ?: kotlinx.coroutines.flow.flowOf(PreferenceManager.cachedShowHeroTitleLogos)
     }.collectAsState(initial = PreferenceManager.cachedShowHeroTitleLogos)
@@ -281,7 +299,11 @@ fun HomeDashboardView(
     var heroRefreshNonce by remember { mutableIntStateOf(0) }
     var appliedRefreshNonce by remember { mutableIntStateOf(0) }
     val heroRefreshAlpha = remember { Animatable(1f) }
-    var heroSessionSeed by rememberSaveable { mutableLongStateOf(System.nanoTime() xor (System.currentTimeMillis() shl 16)) }
+    // Stable daily seed on cold start so Shuffle mode keeps the pre-warmed slide 0 without a swap flash;
+    // pull-to-refresh rotates heroSessionSeed immediately.
+    var heroSessionSeed by rememberSaveable {
+        mutableLongStateOf(java.time.LocalDate.now().toEpochDay() * 2654435761L)
+    }
     var lastVisibleHeroKey by remember { mutableStateOf<String?>(null) }
     var avoidFirstHeroKeyOnRefresh by remember { mutableStateOf<String?>(null) }
     var lastHandledRefreshNonce by remember { mutableIntStateOf(0) }
@@ -300,6 +322,14 @@ fun HomeDashboardView(
     var selectedCategory by remember { mutableStateOf(heroSettings.defaultCategory) }
     LaunchedEffect(heroSettings.defaultCategory) {
         selectedCategory = heroSettings.defaultCategory
+    }
+    val visibleHomeAddonRails = remember(homeAddonRails, selectedCategory, catalogAddonsSettings.disabledHomeAddonRailIds) {
+        homeAddonRails.filter { rail ->
+            rail.showOnHome &&
+                rail.items.isNotEmpty() &&
+                rail.railId !in catalogAddonsSettings.disabledHomeAddonRailIds &&
+                (selectedCategory == MediaType.ALL || rail.mediaType == selectedCategory)
+        }
     }
     var categoryMenuExpanded by remember { mutableStateOf(false) }
     var actionSheetItem by remember { mutableStateOf<MediaCardSummary?>(null) }
@@ -1158,6 +1188,15 @@ fun HomeDashboardView(
                                                 inFlightHeroLogoKeys = inFlightHeroLogoKeys,
                                                 resolvedEmptyHeroLogoKeys = resolvedEmptyHeroLogoKeys
                                             )
+                                            if (layer.itemIndex == 0) {
+                                                val snapBanner = (resolved.authenticBannerModel ?: resolved.posterModel)?.toString()
+                                                val snapLogo = resolved.heroClearLogoUrl
+                                                LaunchedEffect(snapBanner, snapLogo) {
+                                                    if (!snapBanner.isNullOrBlank()) {
+                                                        heroPrefManager?.saveLastHeroSnapshot(snapBanner, snapLogo)
+                                                    }
+                                                }
+                                            }
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -1219,15 +1258,43 @@ fun HomeDashboardView(
                                 }
                             }
                         }
-                    } else if (!isInitialLoading) {
+                    } else if (!isInitialLoading && (heroSettings.heroSource != HomeHeroSource.TRENDING || trendingItems.isNotEmpty())) {
                         EmptyHomeHeroCard(onDiscoverClick = onNavigateToDiscover)
                     } else {
+                        val cachedBanner = remember { PreferenceManager.cachedLastHeroBannerUrl }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(heroHeightDp)
                                 .background(AmoledBlack)
-                        )
+                        ) {
+                            if (cachedBanner.isNotBlank()) {
+                                val snapModel = remember(cachedBanner) {
+                                    ArtworkModelResolver.toCoilModel(cachedBanner) ?: cachedBanner
+                                }
+                                AsyncImage(
+                                    model = ImageRequest.Builder(heroContext)
+                                        .data(snapModel)
+                                        .memoryCacheKey("hero_slide_0:$cachedBanner")
+                                        .crossfade(false)
+                                        .build(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                0.0f to Color.Black.copy(alpha = 0.25f),
+                                                0.55f to Color.Black.copy(alpha = 0.45f),
+                                                1.0f to AmoledBlack
+                                            )
+                                        )
+                                )
+                            }
+                        }
                     }
                 }
             } else {
@@ -1614,6 +1681,25 @@ fun HomeDashboardView(
                         }
                     }
 
+                    HomeRowKey.CATALOG_ADDONS -> {
+                        visibleHomeAddonRails.forEach { rail ->
+                            item(key = "home_${rail.railId}", contentType = "discover_shelf") {
+                                HomeDiscoverSearchShelf(
+                                    title = rail.title,
+                                    subtitle = rail.addonName,
+                                    actionLabel = "",
+                                    items = rail.items,
+                                    allMedia = allMedia,
+                                    cardWidth = posterWidthDp,
+                                    cardHeight = posterHeightDp,
+                                    onActionClick = onNavigateToDiscover,
+                                    onItemClick = onItemClick,
+                                    onPreviewSearchItem = onPreviewSearchItem
+                                )
+                            }
+                        }
+                    }
+
                     HomeRowKey.DISCOVER_TASTE_MATCHED -> {
                         if (tasteMatchedSeed != null && tasteMatchedItems.isNotEmpty()) {
                             item(key = "row_discover_taste_matched") {
@@ -1987,6 +2073,25 @@ fun HomeDashboardView(
                                     compact = true,
                                     isBlurred = false
                                 )
+                            } else if (shouldUseEditorialCoverFallback(
+                                    mediaType = sheetTarget.mediaType,
+                                    isCustomEntry = sheetTarget.isCustomEntry,
+                                    localEpubUri = sheetTarget.localEpubUri,
+                                    platform = sheetTarget.platform
+                                )
+                            ) {
+                                EditorialTypographicCover(
+                                    title = sheetTarget.title,
+                                    author = sheetTarget.bookAuthor,
+                                    badgeLabel = resolveEditorialCoverBadge(
+                                        mediaType = sheetTarget.mediaType,
+                                        isCustomEntry = sheetTarget.isCustomEntry,
+                                        localEpubUri = sheetTarget.localEpubUri,
+                                        platform = sheetTarget.platform
+                                    ),
+                                    footerLabel = sheetTarget.mediaType.displayName,
+                                    compact = true
+                                )
                             }
                         }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -2061,10 +2166,21 @@ fun HomeDashboardView(
             ) {
                 homeViewModel.buildSwipeQueue(allMedia)
             }
+            val homeQueueContext = androidx.compose.ui.platform.LocalContext.current
+            val homePrefManager = remember(homeQueueContext) {
+                (homeQueueContext.applicationContext as com.omnitrack.app.OmniTrackApplication).preferenceManager
+            }
+            val homeQueueScope = rememberCoroutineScope()
+            val homeQueuePromptCats by homePrefManager.promptCategoriesInQueue.collectAsState(
+                initial = com.omnitrack.app.data.preferences.PreferenceManager.cachedPromptCategoriesInQueue
+            )
+            val homeQueuePromptGrps by homePrefManager.promptGroupInQueue.collectAsState(
+                initial = com.omnitrack.app.data.preferences.PreferenceManager.cachedPromptGroupInQueue
+            )
             SwipeDiscoveryQueueSheet(
                 queueItems = homeQueue,
                 onAddPlanToWatch = { picked ->
-                    onAddSearchItem(picked)
+                    (onAddFromQueue ?: onAddSearchItem)(picked)
                     homeViewModel.skipSwipeQueueItem(picked)
                 },
                 onSkip = { skipped ->
@@ -2072,6 +2188,14 @@ fun HomeDashboardView(
                 },
                 onUndoSkip = { restored ->
                     homeViewModel.unskipSwipeQueueItem(restored)
+                },
+                promptCategoriesInQueue = homeQueuePromptCats,
+                promptGroupInQueue = homeQueuePromptGrps,
+                onTogglePromptCategoriesInQueue = { enabled ->
+                    homeQueueScope.launch { homePrefManager.setPromptCategoriesInQueue(enabled) }
+                },
+                onTogglePromptGroupInQueue = { enabled ->
+                    homeQueueScope.launch { homePrefManager.setPromptGroupInQueue(enabled) }
                 },
                 onUndoAdd = { undone ->
                     homeViewModel.undoAddSwipeQueueItem(undone)
@@ -2289,6 +2413,27 @@ private fun rememberResolvedHomeHeroSlide(
                         isBlurred = false
                     )
                 }
+            } else if (coverModel == null && shouldUseEditorialCoverFallback(
+                    mediaType = localItem.mediaType,
+                    isCustomEntry = localItem.isCustomEntry,
+                    localEpubUri = localItem.localEpubUri,
+                    platform = localItem.platform
+                )
+            ) {
+                {
+                    EditorialTypographicCover(
+                        title = localItem.title,
+                        author = localItem.bookAuthor,
+                        badgeLabel = resolveEditorialCoverBadge(
+                            mediaType = localItem.mediaType,
+                            isCustomEntry = localItem.isCustomEntry,
+                            localEpubUri = localItem.localEpubUri,
+                            platform = localItem.platform
+                        ),
+                        footerLabel = localItem.mediaType.displayName,
+                        compact = true
+                    )
+                }
             } else null,
             authenticBannerModel = authenticBannerModel,
             forceCoverBackdrop = localItem.mediaType == MediaType.BOOK && !ArtworkModelResolver.isBannerDisabled(localItem),
@@ -2409,9 +2554,15 @@ private fun ChimanewHeroBackdropLayer(
             kotlin.math.abs(data.bannerZoom - 1f) > 0.01f
         val focusKey = (data.authenticBannerModel as? String) ?: (data.authenticBannerModel as? File)?.absolutePath
         val focusState = rememberBackdropFocusState(cacheKey = focusKey, enabled = !hasManualFraming)
-        val bannerRequest = remember(data.authenticBannerModel, context) {
+        val rawBannerUrl = (data.authenticBannerModel as? String)?.trim()
+        val bannerRequest = remember(data.authenticBannerModel, rawBannerUrl, context) {
             ImageRequest.Builder(context)
                 .data(data.authenticBannerModel)
+                .apply {
+                    if (!rawBannerUrl.isNullOrBlank() && rawBannerUrl == PreferenceManager.cachedLastHeroBannerUrl) {
+                        memoryCacheKey("hero_slide_0:$rawBannerUrl")
+                    }
+                }
                 .crossfade(false)
                 .build()
         }
@@ -3452,6 +3603,7 @@ private fun EmptyHomeHeroCard(onDiscoverClick: () -> Unit) {
 @Composable
 private fun HomeShelfHeader(
     title: String,
+    subtitle: String? = null,
     actionLabel: String? = null,
     onActionClick: (() -> Unit)? = null
 ) {
@@ -3462,16 +3614,26 @@ private fun HomeShelfHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = title,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold,
-            color = TextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
-        )
-        if (actionLabel != null && onActionClick != null) {
+        Column(modifier = Modifier.weight(1f).padding(end = if (!actionLabel.isNullOrBlank()) 10.dp else 0.dp)) {
+            Text(
+                text = title,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextPrimary,
+                maxLines = if (subtitle.isNullOrBlank()) 1 else 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 11.5.sp,
+                    color = TextSecondary.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (!actionLabel.isNullOrBlank() && onActionClick != null) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
@@ -3572,6 +3734,25 @@ private fun ContinueTrackingCard(
                             isCrossover = item.fanficIsCrossover,
                             compact = true,
                             isBlurred = false
+                        )
+                    } else if (shouldUseEditorialCoverFallback(
+                            mediaType = item.mediaType,
+                            isCustomEntry = item.isCustomEntry,
+                            localEpubUri = item.localEpubUri,
+                            platform = item.platform
+                        )
+                    ) {
+                        EditorialTypographicCover(
+                            title = item.title,
+                            author = item.bookAuthor,
+                            badgeLabel = resolveEditorialCoverBadge(
+                                mediaType = item.mediaType,
+                                isCustomEntry = item.isCustomEntry,
+                                localEpubUri = item.localEpubUri,
+                                platform = item.platform
+                            ),
+                            footerLabel = item.mediaType.displayName,
+                            compact = true
                         )
                     }
 
@@ -3684,6 +3865,25 @@ private fun ContinueTrackingCard(
                                 isCrossover = item.fanficIsCrossover,
                                 compact = true,
                                 isBlurred = false
+                            )
+                        } else if (shouldUseEditorialCoverFallback(
+                                mediaType = item.mediaType,
+                                isCustomEntry = item.isCustomEntry,
+                                localEpubUri = item.localEpubUri,
+                                platform = item.platform
+                            )
+                        ) {
+                            EditorialTypographicCover(
+                                title = item.title,
+                                author = item.bookAuthor,
+                                badgeLabel = resolveEditorialCoverBadge(
+                                    mediaType = item.mediaType,
+                                    isCustomEntry = item.isCustomEntry,
+                                    localEpubUri = item.localEpubUri,
+                                    platform = item.platform
+                                ),
+                                footerLabel = item.mediaType.displayName,
+                                compact = true
                             )
                         }
                     }
@@ -3832,6 +4032,25 @@ private fun ContinueTrackingCard(
                             isCrossover = item.fanficIsCrossover,
                             compact = true,
                             isBlurred = false
+                        )
+                    } else if (shouldUseEditorialCoverFallback(
+                            mediaType = item.mediaType,
+                            isCustomEntry = item.isCustomEntry,
+                            localEpubUri = item.localEpubUri,
+                            platform = item.platform
+                        )
+                    ) {
+                        EditorialTypographicCover(
+                            title = item.title,
+                            author = item.bookAuthor,
+                            badgeLabel = resolveEditorialCoverBadge(
+                                mediaType = item.mediaType,
+                                isCustomEntry = item.isCustomEntry,
+                                localEpubUri = item.localEpubUri,
+                                platform = item.platform
+                            ),
+                            footerLabel = item.mediaType.displayName,
+                            compact = true
                         )
                     }
 
@@ -4120,7 +4339,8 @@ private fun HomeDiscoverSearchShelf(
     onActionClick: () -> Unit,
     onItemClick: (Long) -> Unit,
     onPreviewSearchItem: (SearchResultItem) -> Unit,
-    onLoadMore: (() -> Unit)? = null
+    onLoadMore: (() -> Unit)? = null,
+    subtitle: String? = null
 ) {
     val rowState = rememberLazyListState()
     LaunchedEffect(rowState, items.size, onLoadMore) {
@@ -4137,6 +4357,7 @@ private fun HomeDiscoverSearchShelf(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         HomeShelfHeader(
             title = title,
+            subtitle = subtitle,
             actionLabel = actionLabel,
             onActionClick = onActionClick
         )
@@ -4214,7 +4435,11 @@ private fun MediaSummaryRail(
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(items, key = { "${title}_${it.id}" }) { summary ->
+            items(
+                items = items,
+                key = { "${title}_${it.id}" },
+                contentType = { "media_summary_poster" }
+            ) { summary ->
                 val cover = remember(summary.customCoverPath, summary.artworkRole, summary.coverUrl) {
                     ArtworkModelResolver.preferredCover(summary)
                 }
@@ -4235,7 +4460,20 @@ private fun MediaSummaryRail(
                     fanficSiteCode = summary.fanficSourceSite,
                     fanficRating = summary.fanficRating,
                     fanficWordCount = summary.fanficWordCount,
-                    fanficIsCrossover = summary.fanficIsCrossover
+                    fanficIsCrossover = summary.fanficIsCrossover,
+                    useEditorialFallback = shouldUseEditorialCoverFallback(
+                        mediaType = summary.mediaType,
+                        isCustomEntry = summary.isCustomEntry,
+                        localEpubUri = summary.localEpubUri,
+                        platform = summary.platform
+                    ),
+                    editorialBadge = resolveEditorialCoverBadge(
+                        mediaType = summary.mediaType,
+                        isCustomEntry = summary.isCustomEntry,
+                        localEpubUri = summary.localEpubUri,
+                        platform = summary.platform
+                    ),
+                    editorialFooter = summary.mediaType.displayName
                 )
             }
         }

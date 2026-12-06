@@ -193,18 +193,25 @@ class EnrichmentRepository(
         tmdbApiKey: String? = null
     ): String? = withContext(Dispatchers.IO) {
         val pref = com.omnitrack.app.data.preferences.PreferenceManager.cachedPreferredTitleLanguage
-        val isStaleTvdbLogo = item.clearartUrl?.contains("thetvdb.com") == true && !item.clearartUrl.contains("tmdb.org")
-        if (!item.clearartUrl.isNullOrBlank() && (!isStaleTvdbLogo || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE)) {
-            putCachedClearart(item, item.clearartUrl)
-            return@withContext item.clearartUrl
+        val initialImdb = item.imdbId?.trim()?.takeIf { it.startsWith("tt", ignoreCase = true) }
+        val effectiveTmdbKey = tmdbApiKey?.trim()?.takeIf { it.isNotBlank() }
+            ?: PreferenceManager.cachedTmdbApiKey.trim()
+        val canQueryTmdb = effectiveTmdbKey.isNotBlank() && (item.tmdbId != null || item.mediaType == MediaType.ANIME)
+        val existingClearart = item.clearartUrl?.takeIf { it.isNotBlank() }
+        val isUpgradableMetahubLogo = canQueryTmdb &&
+            existingClearart?.contains("images.metahub.space", ignoreCase = true) == true
+        val isStaleTvdbLogo = existingClearart?.contains("thetvdb.com") == true && !existingClearart.contains("tmdb.org")
+        if (!existingClearart.isNullOrBlank() && !isUpgradableMetahubLogo && (!isStaleTvdbLogo || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE)) {
+            putCachedClearart(item, existingClearart)
+            return@withContext existingClearart
         }
         val cached = getCachedClearart(item)
-        if (!cached.isNullOrBlank() && (!cached.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE)) {
+        val isUpgradableCachedMetahub = canQueryTmdb &&
+            cached?.contains("images.metahub.space", ignoreCase = true) == true
+        if (!cached.isNullOrBlank() && !isUpgradableCachedMetahub && (!cached.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE)) {
             return@withContext cached
         }
 
-        val effectiveTmdbKey = tmdbApiKey?.trim()?.takeIf { it.isNotBlank() }
-            ?: PreferenceManager.cachedTmdbApiKey.trim()
         var effectiveTmdbId = item.tmdbId
         var isMovie = item.mediaType == MediaType.MOVIE
 
@@ -228,13 +235,26 @@ class EnrichmentRepository(
             if (azMap != null && azMap.isMovie) isMovie = true
         }
 
+        // 1:1 Nuvio Mobile priority: TMDB /images first (overwrites Metahub/Cinemeta when available),
+        // then Fanart (movies), then Metahub fallback, then AniZip (anime).
         var clearart: String? = null
         if (effectiveTmdbId != null) {
-            if (!effectiveTmdbKey.isNullOrBlank()) {
+            if (effectiveTmdbKey.isNotBlank()) {
                 clearart = fetchTmdbClearart(effectiveTmdbId, isMovie, effectiveTmdbKey)
             }
-            if (clearart.isNullOrBlank() && !fanartApiKey.isNullOrBlank()) {
-                clearart = fetchFanartClearart(effectiveTmdbId, isMovie, fanartApiKey)
+            if (clearart.isNullOrBlank() && !fanartApiKey.isNullOrBlank() && isMovie) {
+                clearart = fetchFanartClearart(effectiveTmdbId, true, fanartApiKey)
+            }
+        }
+        if (clearart.isNullOrBlank() && isUpgradableMetahubLogo) {
+            clearart = existingClearart
+        }
+        if (clearart.isNullOrBlank()) {
+            val effectiveImdb = initialImdb ?: if (effectiveTmdbId != null && effectiveTmdbKey.isNotBlank()) {
+                fetchTmdbImdbId(effectiveTmdbId, isMovie, effectiveTmdbKey)?.trim()?.takeIf { it.startsWith("tt", ignoreCase = true) }
+            } else null
+            if (effectiveImdb != null) {
+                clearart = fetchMetahubClearart(effectiveImdb)
             }
         }
         if (clearart.isNullOrBlank() && item.anilistId != null && item.anilistId > 0) {
@@ -253,6 +273,7 @@ class EnrichmentRepository(
         tmdbApiKey: String? = null,
         mdblistApiKey: String? = null,
         omdbApiKey: String? = null,
+        force: Boolean = false,
         onClearartResolved: (suspend (String, Long?) -> Unit)? = null
     ): EnrichmentData = withContext(Dispatchers.IO) {
         if (item.mediaType !in setOf(MediaType.ANIME, MediaType.SHOW, MediaType.MOVIE)) {
@@ -311,8 +332,12 @@ class EnrichmentRepository(
         if (isStaleTvdbLogo) {
             clearart = null
         }
-        val shouldQueryTmdbImages = effectiveTmdbId != null && !effectiveTmdbKey.isNullOrBlank() && (
-            clearart.isNullOrBlank() || (
+        val isUpgradableMetahubLogo = !clearart.isNullOrBlank() &&
+            clearart.contains("images.metahub.space", ignoreCase = true) &&
+            effectiveTmdbId != null &&
+            effectiveTmdbKey.isNotBlank()
+        val shouldQueryTmdbImages = effectiveTmdbId != null && effectiveTmdbKey.isNotBlank() && (
+            clearart.isNullOrBlank() || force || isUpgradableMetahubLogo || (
                 item.mediaType in setOf(MediaType.ANIME, MediaType.SHOW, MediaType.MOVIE) &&
                     item.customBannerPath.isNullOrBlank() &&
                     item.artworkRole == "DEFAULT"
@@ -326,18 +351,28 @@ class EnrichmentRepository(
         if (tmdbImages?.second != null) {
             tmdbBackdropUrl = tmdbImages.second
         }
-        if (clearart.isNullOrBlank()) {
+        var resolvedImdbId: String? = null
+        if (effectiveTmdbId != null) {
+            resolvedImdbId = fetchTmdbImdbId(effectiveTmdbId, isMovie, effectiveTmdbKey)
+        }
+        val imdb = item.imdbId?.trim()?.takeIf { it.startsWith("tt", ignoreCase = true) }
+            ?: resolvedImdbId?.trim()?.takeIf { it.startsWith("tt", ignoreCase = true) }
+        if (clearart.isNullOrBlank() || force || isUpgradableMetahubLogo) {
             var newClearart: String? = null
+            // 1:1 Nuvio Mobile priority: TMDB /images first (replaces stale Metahub logos), then Fanart, then Metahub fallback.
             if (effectiveTmdbId != null) {
-                if (!effectiveTmdbKey.isNullOrBlank()) {
-                    newClearart = tmdbImages?.first
+                if (effectiveTmdbKey.isNotBlank()) {
+                    newClearart = tmdbImages?.first ?: fetchTmdbClearart(effectiveTmdbId, isMovie, effectiveTmdbKey)
                 }
-                if (newClearart.isNullOrBlank() && !fanartApiKey.isNullOrBlank()) {
-                    newClearart = fetchFanartClearart(effectiveTmdbId, isMovie, fanartApiKey)
+                if (newClearart.isNullOrBlank() && !fanartApiKey.isNullOrBlank() && isMovie) {
+                    newClearart = fetchFanartClearart(effectiveTmdbId, true, fanartApiKey)
                 }
             }
-            if (newClearart.isNullOrBlank() && item.anilistId != null && item.anilistId > 0) {
-                newClearart = fetchAniZipClearlogo(item.anilistId)
+            if (newClearart.isNullOrBlank() && imdb != null && !isUpgradableMetahubLogo) {
+                newClearart = fetchMetahubClearart(imdb)
+            }
+            if (newClearart.isNullOrBlank() && item.anilistId != null && item.anilistId > 0 && !isUpgradableMetahubLogo) {
+                newClearart = fetchAniZipClearlogo(item.anilistId, effectiveTmdbKey)
             }
             if (!newClearart.isNullOrBlank()) {
                 clearart = newClearart
@@ -355,18 +390,14 @@ class EnrichmentRepository(
             }
         }
 
-        var resolvedImdbId: String? = null
-        if (effectiveTmdbId != null) {
-            resolvedImdbId = fetchTmdbImdbId(effectiveTmdbId, isMovie, effectiveTmdbKey)
-        }
-
         // 2. Resolve Multi-Score Aggregation (IMDb, Rotten Tomatoes, Metacritic, Trakt, Audience)
         // Check if cached scores are stale or missing (e.g. The Mentalist movie collision with imdb=6.7)
         val hasStaleScores = imdbScore == 6.7f || (imdbScore != null && rtScore != null && traktScore == null)
         val needsRatings = imdbScore == null || rtScore == null || metacriticScore == null || traktScore == null || audienceScore == null || hasStaleScores
 
-        if (!mdblistApiKey.isNullOrBlank() && needsRatings && (resolvedImdbId != null || effectiveTmdbId != null || item.title.isNotBlank())) {
-            val mdbRatings = fetchMdbListRatings(resolvedImdbId, effectiveTmdbId, isMovie, item.title, mdblistApiKey, item.nativeTitle)
+        val hasMdbAuth = !mdblistApiKey.isNullOrBlank() || PreferenceManager.cachedMdblistAccessToken.isNotBlank()
+        if (hasMdbAuth && needsRatings && (resolvedImdbId != null || effectiveTmdbId != null || item.title.isNotBlank())) {
+            val mdbRatings = fetchMdbListRatings(resolvedImdbId, effectiveTmdbId, isMovie, item.title, mdblistApiKey.orEmpty(), item.nativeTitle)
             if (mdbRatings != null) {
                 if (mdbRatings.imdbScore != null) imdbScore = mdbRatings.imdbScore
                 if (mdbRatings.rtScore != null) rtScore = mdbRatings.rtScore
@@ -529,6 +560,21 @@ class EnrichmentRepository(
             }
         }
 
+    private suspend fun fetchMetahubClearart(imdbId: String): String? =
+        NetworkPacer.withGeneralPacing {
+            val clean = imdbId.trim().substringBefore(':')
+            if (!clean.startsWith("tt", ignoreCase = true)) return@withGeneralPacing null
+            val url = "https://images.metahub.space/logo/medium/$clean/img"
+            try {
+                val req = Request.Builder().url(url).head().build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) url else null
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
     private suspend fun fetchTmdbImages(tmdbId: Long, isMovie: Boolean, apiKey: String): Pair<String?, String?> {
         if (apiKey.isBlank()) return null to null
         return NetworkPacer.withTmdbPacing {
@@ -543,23 +589,46 @@ class EnrichmentRepository(
 
                     val logos = root["logos"]?.jsonArray
                     val pref = com.omnitrack.app.data.preferences.PreferenceManager.cachedPreferredTitleLanguage
-                    val bestLogo = if (logos != null) {
-                        when (pref) {
-                            com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE -> {
-                                logos.firstOrNull { it.jsonObject["iso_639_1"]?.takeUnless { n -> n is JsonNull }?.jsonPrimitive?.contentOrNull == "ja" }
-                                    ?: logos.firstOrNull { it.jsonObject["iso_639_1"]?.takeUnless { n -> n is JsonNull }?.jsonPrimitive?.contentOrNull == "en" }
-                                    ?: logos.firstOrNull { it.jsonObject["iso_639_1"] == null || it.jsonObject["iso_639_1"] is JsonNull }
-                                    ?: logos.firstOrNull()
-                            }
-                            else -> {
-                                logos.firstOrNull { it.jsonObject["iso_639_1"]?.takeUnless { n -> n is JsonNull }?.jsonPrimitive?.contentOrNull == "en" }
-                                    ?: logos.firstOrNull { it.jsonObject["iso_639_1"] == null || it.jsonObject["iso_639_1"] is JsonNull }
-                                    ?: logos.firstOrNull { it.jsonObject["iso_639_1"]?.takeUnless { n -> n is JsonNull }?.jsonPrimitive?.contentOrNull == "ja" }
-                                    ?: logos.firstOrNull()
-                            }
+                    data class TmdbLogoCandidate(
+                        val path: String,
+                        val iso6391: String?,
+                        val iso31661: String?,
+                        val isSvg: Boolean
+                    )
+                    val logoCandidates = logos?.mapNotNull { el ->
+                        val obj = el.jsonObject
+                        val path = obj["file_path"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.trim()
+                        if (path.isNullOrBlank()) return@mapNotNull null
+                        val iso6391 = obj["iso_639_1"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                        val iso31661 = obj["iso_3166_1"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                        TmdbLogoCandidate(
+                            path = path,
+                            iso6391 = iso6391,
+                            iso31661 = iso31661,
+                            isSvg = path.endsWith(".svg", ignoreCase = true)
+                        )
+                    }.orEmpty()
+                    // 1:1 Nuvio Mobile selectBestLocalizedImagePath ordering (stable sort preserves TMDB's native order)
+                    val logoPath = when (pref) {
+                        com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE -> {
+                            logoCandidates.sortedWith(
+                                compareByDescending<TmdbLogoCandidate> { it.iso6391 == "ja" && it.iso31661 == null }
+                                    .thenByDescending { it.iso6391 == "ja" }
+                                    .thenByDescending { it.iso6391 == "en" && it.iso31661 == null }
+                                    .thenByDescending { it.iso6391 == "en" }
+                                    .thenByDescending { it.iso6391 == null }
+                                    .thenByDescending { !it.isSvg }
+                            ).firstOrNull()?.path
                         }
-                    } else null
-                    val logoPath = bestLogo?.jsonObject?.get("file_path")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.trim()
+                        else -> {
+                            logoCandidates.sortedWith(
+                                compareByDescending<TmdbLogoCandidate> { it.iso6391 == "en" && it.iso31661 == null }
+                                    .thenByDescending { it.iso6391 == "en" }
+                                    .thenByDescending { it.iso6391 == null }
+                                    .thenByDescending { !it.isSvg }
+                            ).firstOrNull()?.path
+                        }
+                    }
                     val logoUrl = if (!logoPath.isNullOrBlank()) "https://image.tmdb.org/t/p/w500$logoPath" else null
 
                     val backdrops = root["backdrops"]?.jsonArray
@@ -749,7 +818,22 @@ class EnrichmentRepository(
         nativeTitle: String? = null
     ): MdbRatings? = NetworkPacer.withGeneralPacing {
         try {
+            val cleanKey = apiKey.trim()
+            val bearerToken = if (cleanKey.isBlank()) PreferenceManager.cachedMdblistAccessToken.trim().takeIf { it.isNotBlank() } else null
+            if (cleanKey.isBlank() && bearerToken == null) return@withGeneralPacing null
             val mediaType = if (isMovie) "movie" else "show"
+            if (bearerToken != null) {
+                val cleanImdb = imdbId?.trim()?.takeIf { it.startsWith("tt", ignoreCase = true) }
+                if (cleanImdb != null) {
+                    val res = parseMdbListUrl("https://api.mdblist.com/imdb/$mediaType/$cleanImdb/", bearerToken = bearerToken)
+                    if (res != null) return@withGeneralPacing res
+                }
+                if (tmdbId != null) {
+                    val res = parseMdbListUrl("https://api.mdblist.com/tmdb/$mediaType/$tmdbId/", bearerToken = bearerToken)
+                    if (res != null) return@withGeneralPacing res
+                }
+                return@withGeneralPacing null
+            }
             val queryParam = if (!imdbId.isNullOrBlank()) {
                 "i=$imdbId&m=$mediaType"
             } else if (tmdbId != null) {
@@ -757,16 +841,16 @@ class EnrichmentRepository(
             } else {
                 "s=${URLEncoder.encode(title, "UTF-8")}&m=$mediaType"
             }
-            var res = parseMdbListUrl("https://mdblist.com/api/?apikey=$apiKey&$queryParam")
+            var res = parseMdbListUrl("https://mdblist.com/api/?apikey=$cleanKey&$queryParam")
             if (res == null && tmdbId != null) {
                 // Try without &m= constraint in case type was mismatched
-                res = parseMdbListUrl("https://mdblist.com/api/?apikey=$apiKey&tm=$tmdbId")
+                res = parseMdbListUrl("https://mdblist.com/api/?apikey=$cleanKey&tm=$tmdbId")
             }
             if (res == null) {
                 // Fallback to title search without media type constraint
-                res = parseMdbListUrl("https://mdblist.com/api/?apikey=$apiKey&s=${URLEncoder.encode(title, "UTF-8")}")
+                res = parseMdbListUrl("https://mdblist.com/api/?apikey=$cleanKey&s=${URLEncoder.encode(title, "UTF-8")}")
                 if (res == null && !nativeTitle.isNullOrBlank()) {
-                    res = parseMdbListUrl("https://mdblist.com/api/?apikey=$apiKey&s=${URLEncoder.encode(nativeTitle, "UTF-8")}")
+                    res = parseMdbListUrl("https://mdblist.com/api/?apikey=$cleanKey&s=${URLEncoder.encode(nativeTitle, "UTF-8")}")
                 }
             }
             res
@@ -775,8 +859,13 @@ class EnrichmentRepository(
         }
     }
 
-    private fun parseMdbListUrl(url: String): MdbRatings? {
-        val request = Request.Builder().url(url).get().build()
+    private fun parseMdbListUrl(url: String, bearerToken: String? = null): MdbRatings? {
+        val reqBuilder = Request.Builder().url(url).get()
+        if (!bearerToken.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer $bearerToken")
+            reqBuilder.header("Accept", "application/json")
+        }
+        val request = reqBuilder.build()
         return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             val body = response.body?.string() ?: return null
@@ -3408,38 +3497,47 @@ class EnrichmentRepository(
         return false
     }
 
-    private suspend fun fetchMangaUpdatesInfo(title: String, preferNovel: Boolean = false): MangaUpdatesSeriesInfo? = withContext(Dispatchers.IO) {
+    private suspend fun fetchMangaUpdatesInfo(
+        title: String,
+        preferNovel: Boolean = false,
+        directSeriesId: String? = null
+    ): MangaUpdatesSeriesInfo? = withContext(Dispatchers.IO) {
         val cleanQuery = stripNovelEditionSuffix(title)
-        if (cleanQuery.isBlank()) return@withContext null
+        val directNumericId = directSeriesId?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
+            raw.toLongOrNull(10) ?: raw.toLongOrNull(36)
+        }?.takeIf { it > 0L }
+        if (directNumericId == null && cleanQuery.isBlank()) return@withContext null
         try {
-            val payload = buildJsonObject {
-                put("search", cleanQuery)
-                put("perpage", if (preferNovel) 8 else 5)
-            }.toString()
-            val req = Request.Builder()
-                .url("https://api.mangaupdates.com/v1/series/search")
-                .post(payload.toRequestBody("application/json".toMediaType()))
-                .header("User-Agent", "OmniTrack/1.0")
-                .build()
-            val seriesId = client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val body = resp.body?.string() ?: return@withContext null
-                val results = json.parseToJsonElement(body).jsonObject["results"]?.jsonArray.orEmpty()
-                val filtered = if (preferNovel) {
-                    results.filter {
-                        it.jsonObject["record"]?.jsonObject?.get("type").cleanString().equals("Novel", ignoreCase = true)
-                    }.ifEmpty { results }
-                } else {
-                    results
+            val seriesId = directNumericId ?: run {
+                val payload = buildJsonObject {
+                    put("search", cleanQuery)
+                    put("perpage", if (preferNovel) 8 else 5)
+                }.toString()
+                val req = Request.Builder()
+                    .url("https://api.mangaupdates.com/v1/series/search")
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .header("User-Agent", "OmniTrack/1.0")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@run null
+                    val body = resp.body?.string() ?: return@run null
+                    val results = json.parseToJsonElement(body).jsonObject["results"]?.jsonArray.orEmpty()
+                    val filtered = if (preferNovel) {
+                        results.filter {
+                            it.jsonObject["record"]?.jsonObject?.get("type").cleanString().equals("Novel", ignoreCase = true)
+                        }.ifEmpty { results }
+                    } else {
+                        results
+                    }
+                    val exact = filtered.firstOrNull { node ->
+                        val t = node.jsonObject["record"]?.jsonObject?.get("title").cleanString() ?: return@firstOrNull false
+                        stripNovelEditionSuffix(t).equals(cleanQuery, ignoreCase = true)
+                    } ?: filtered.firstOrNull { node ->
+                        val t = node.jsonObject["record"]?.jsonObject?.get("title").cleanString() ?: return@firstOrNull false
+                        isNovelTitleMatch(cleanQuery, listOf(t))
+                    } ?: filtered.firstOrNull()
+                    exact?.jsonObject?.get("record")?.jsonObject?.get("series_id")?.jsonPrimitive?.contentOrNull?.toLongOrNull()
                 }
-                val exact = filtered.firstOrNull { node ->
-                    val t = node.jsonObject["record"]?.jsonObject?.get("title").cleanString() ?: return@firstOrNull false
-                    stripNovelEditionSuffix(t).equals(cleanQuery, ignoreCase = true)
-                } ?: filtered.firstOrNull { node ->
-                    val t = node.jsonObject["record"]?.jsonObject?.get("title").cleanString() ?: return@firstOrNull false
-                    isNovelTitleMatch(cleanQuery, listOf(t))
-                } ?: filtered.firstOrNull()
-                exact?.jsonObject?.get("record")?.jsonObject?.get("series_id")?.jsonPrimitive?.contentOrNull?.toLongOrNull()
             } ?: return@withContext null
 
             val detReq = Request.Builder()
@@ -3608,11 +3706,14 @@ class EnrichmentRepository(
                 val body = resp.body?.string() ?: return@withContext emptyMap()
                 val data = json.parseToJsonElement(body).jsonObject["data"]?.jsonArray.orEmpty()
                 val map = mutableMapOf<Int, Pair<Int?, String>>()
+                val extraTitleRegex = Regex("""(?i)\b(extras?|omake|bonus|afterword|side\s*story|interlude|special|echoes)\b""")
                 for (node in data) {
                     val attrs = node.jsonObject["attributes"]?.jsonObject ?: continue
                     val chNum = attrs["number"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: continue
+                    if (chNum <= 0) continue
                     val volNum = attrs["volumeNumber"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
                     val cTitle = attrs["canonicalTitle"].cleanString() ?: continue
+                    if (extraTitleRegex.containsMatchIn(cTitle)) continue
                     map[chNum] = volNum to cTitle
                 }
                 map
@@ -3623,6 +3724,84 @@ class EnrichmentRepository(
         }
     }
 
+    fun invalidateMangaCache(
+        title: String? = null,
+        anilistId: Long? = null,
+        malId: Long? = null,
+        mangadexId: String? = null
+    ) {
+        val key = "${anilistId ?: malId ?: mangadexId ?: title?.lowercase()?.trim().orEmpty()}"
+        if (key.isNotBlank()) mangaSeriesContentCache.remove(key)
+        title?.lowercase()?.trim()?.takeIf { it.isNotBlank() }?.let { mangaSeriesContentCache.remove(it) }
+    }
+
+    private suspend fun fetchMangaDexAggregateMaxChapter(mangaDexId: String): Int? = NetworkPacer.withMangaDexPacing {
+        try {
+            val req = Request.Builder()
+                .url("https://api.mangadex.org/manga/$mangaDexId/aggregate")
+                .header("User-Agent", "OmniTrack/1.0")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withMangaDexPacing null
+                val body = resp.body?.string() ?: return@withMangaDexPacing null
+                val volumesObj = json.parseToJsonElement(body).jsonObject["volumes"]?.jsonObject ?: return@withMangaDexPacing null
+                var maxCh = 0
+                volumesObj.values.forEach { volEl ->
+                    val chObj = (volEl as? JsonObject)?.get("chapters") as? JsonObject ?: return@forEach
+                    chObj.keys.forEach { k ->
+                        val n = k.toFloatOrNull()?.toInt() ?: return@forEach
+                        if (n in 1..2000 && n > maxCh) maxCh = n
+                    }
+                }
+                maxCh.takeIf { it > 0 }
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
+        }
+    }
+
+    private suspend fun fetchComickMaxChapter(searchTitle: String): Int? = NetworkPacer.withGeneralPacing {
+        val clean = searchTitle.trim()
+        if (clean.isBlank()) return@withGeneralPacing null
+        try {
+            val encoded = URLEncoder.encode(clean, "UTF-8")
+            val req = Request.Builder()
+                .url("https://api.comick.io/v1.0/search?q=$encoded&limit=5&tachiyomi=true")
+                .header("User-Agent", "OmniTrack/1.0")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withGeneralPacing null
+                val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonArray
+                val targetNorm = clean.lowercase().replace(Regex("[^a-z0-9\\p{L}]"), "")
+                val matched = arr.firstOrNull { el ->
+                    val obj = el as? JsonObject ?: return@firstOrNull false
+                    val t = obj["title"].cleanString()?.lowercase()?.replace(Regex("[^a-z0-9\\p{L}]"), "").orEmpty()
+                    t == targetNorm || (targetNorm.length >= 4 && (t.contains(targetNorm) || targetNorm.contains(t)))
+                }?.jsonObject ?: arr.firstOrNull()?.jsonObject
+                matched?.get("last_chapter")?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.toFloatOrNull()?.toInt()?.takeIf { it > 0 }
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
+        }
+    }
+
+    fun clearMangaSeriesCacheFor(item: com.omnitrack.app.data.db.entity.MediaItemEntity) {
+        val keys = listOfNotNull(
+            item.anilistId?.toString(),
+            item.malId?.toString(),
+            item.mangadexId?.takeIf { it.isNotBlank() },
+            item.mangaUpdatesId?.takeIf { it.isNotBlank() },
+            item.title.trim().lowercase().takeIf { it.isNotBlank() }
+        )
+        for (k in keys) {
+            mangaSeriesContentCache.remove(k)
+        }
+    }
+
     suspend fun fetchMangaVolumesAndChapters(
         title: String,
         anilistId: Long? = null,
@@ -3630,19 +3809,82 @@ class EnrichmentRepository(
         mangadexId: String? = null,
         knownTotalChapters: Int? = null,
         knownTotalVolumes: Int? = null,
-        fallbackCoverUrl: String? = null
+        fallbackCoverUrl: String? = null,
+        englishTitle: String? = null,
+        romajiTitle: String? = null,
+        nativeTitle: String? = null,
+        currentProgressFloor: Int = 0,
+        mangaUpdatesId: String? = null,
+        aliases: List<String> = emptyList()
     ): MangaSeriesContent = withContext(Dispatchers.IO) {
-        val cacheKey = "${anilistId ?: malId ?: mangadexId ?: title.lowercase().trim()}"
-        mangaSeriesContentCache[cacheKey]?.let { return@withContext it }
+        val hasLatinChars = { s: String? -> !s.isNullOrBlank() && s.any { it in 'a'..'z' || it in 'A'..'Z' } }
+        val candidateTitles = (listOf(englishTitle, romajiTitle, title) + aliases + listOf(nativeTitle))
+            .mapNotNull { it?.trim()?.takeIf { s -> s.isNotBlank() } }
+            .distinctBy { it.lowercase() }
+        val primarySearchTitle = candidateTitles.firstOrNull { hasLatinChars(it) } ?: title.trim()
+        val fallbackAliases = candidateTitles
+            .filter { !it.equals(primarySearchTitle, ignoreCase = true) && !it.equals(title.trim(), ignoreCase = true) }
+            .sortedByDescending { if (hasLatinChars(it)) 1 else 0 }
+            .take(2)
+        val cacheKey = "${anilistId ?: malId ?: mangadexId ?: mangaUpdatesId ?: primarySearchTitle.lowercase()}"
+        val requiredFloor = maxOf(currentProgressFloor, knownTotalChapters ?: 0)
+        mangaSeriesContentCache[cacheKey]?.let { cached ->
+            if (cached.seasons.isNotEmpty() && (cached.totalChapters ?: 0) > 0 && (cached.totalChapters ?: 0) >= requiredFloor) {
+                return@withContext cached
+            }
+        }
 
         NetworkPacer.coalesce("manga_vols_chaps_$cacheKey") {
-            mangaSeriesContentCache[cacheKey]?.let { return@coalesce it }
-
-            val (mdPair, muInfo, kitsuChaps) = coroutineScope {
-                val mdDef = async { resolveMangaDexManga(title, anilistId, malId, mangadexId) }
-                val muDef = async { fetchMangaUpdatesInfo(title) }
-                val kitsuDef = async { fetchKitsuMangaChapters(title, limit = 20) }
-                Triple(mdDef.await(), muDef.await(), kitsuDef.await())
+            var mdPair: Pair<String, JsonObject>? = null
+            var muInfo: MangaUpdatesSeriesInfo? = null
+            var kitsuChaps: Map<Int, Pair<Int?, String>> = emptyMap()
+            var comickLastCh: Int? = null
+            coroutineScope {
+                val mdDef = async {
+                    kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                        var found = resolveMangaDexManga(primarySearchTitle, anilistId, malId, mangadexId)
+                        if (found == null && !primarySearchTitle.equals(title, ignoreCase = true)) {
+                            found = resolveMangaDexManga(title, anilistId, malId, mangadexId)
+                        }
+                        if (found == null) {
+                            for (alias in fallbackAliases) {
+                                found = resolveMangaDexManga(alias, anilistId, malId, mangadexId)
+                                if (found != null) break
+                            }
+                        }
+                        found
+                    }
+                }
+                val muDef = async {
+                    kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                        var found = fetchMangaUpdatesInfo(primarySearchTitle, directSeriesId = mangaUpdatesId)
+                        if (found == null && !primarySearchTitle.equals(title, ignoreCase = true)) {
+                            found = fetchMangaUpdatesInfo(title)
+                        }
+                        if (found == null) {
+                            for (alias in fallbackAliases) {
+                                found = fetchMangaUpdatesInfo(alias)
+                                if (found != null) break
+                            }
+                        }
+                        found
+                    }
+                }
+                val kitsuDef = async {
+                    kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                        fetchKitsuMangaChapters(primarySearchTitle, limit = 20)
+                    }.orEmpty()
+                }
+                val comickDef = async {
+                    kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                        fetchComickMaxChapter(primarySearchTitle)
+                            ?: if (!primarySearchTitle.equals(title, ignoreCase = true)) fetchComickMaxChapter(title) else null
+                    }
+                }
+                mdPair = mdDef.await()
+                muInfo = muDef.await()
+                kitsuChaps = kitsuDef.await()
+                comickLastCh = comickDef.await()
             }
 
             val resolvedMdId = mdPair?.first
@@ -3652,66 +3894,100 @@ class EnrichmentRepository(
 
             val volumeCovers = mutableMapOf<Int, String>()
             data class RawFeedChap(val volNum: Int?, val chNum: Int, val title: String?, val date: String?, val pages: Int?)
+            data class RawExtraChap(val volNum: Int, val rawCh: Double, val label: String, val title: String, val date: String?, val pages: Int?)
             val feedChaps = mutableMapOf<Int, RawFeedChap>()
+            val volumeExtras = mutableMapOf<Int, MutableList<RawExtraChap>>()
+            val extraTitleRegex = Regex("""(?i)\b(extras?|omake|bonus|afterword|side\s*story|interlude|special|echoes)\b""")
 
             if (resolvedMdId != null) {
                 coroutineScope {
                     val covDef = async {
-                        NetworkPacer.withMangaDexPacing {
-                            try {
-                                val req = Request.Builder()
-                                    .url("https://api.mangadex.org/cover?manga[]=$resolvedMdId&limit=100&order[volume]=asc")
-                                    .header("User-Agent", "OmniTrack/1.0")
-                                    .get()
-                                    .build()
-                                client.newCall(req).execute().use { resp ->
-                                    if (!resp.isSuccessful) return@withMangaDexPacing
-                                    val body = resp.body?.string() ?: return@withMangaDexPacing
-                                    val data = json.parseToJsonElement(body).jsonObject["data"]?.jsonArray.orEmpty()
-                                    for (node in data) {
-                                        val attrs = node.jsonObject["attributes"]?.jsonObject ?: continue
-                                        val volNum = attrs["volume"]?.jsonPrimitive?.contentOrNull?.toFloatOrNull()?.toInt()
-                                            ?: continue
-                                        val fileName = attrs["fileName"].cleanString() ?: continue
-                                        if (volNum > 0 && !volumeCovers.containsKey(volNum)) {
-                                            volumeCovers[volNum] = "https://uploads.mangadex.org/covers/$resolvedMdId/$fileName.256.jpg"
+                        kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                            NetworkPacer.withMangaDexPacing {
+                                try {
+                                    val req = Request.Builder()
+                                        .url("https://api.mangadex.org/cover?manga[]=$resolvedMdId&limit=100&order[volume]=asc")
+                                        .header("User-Agent", "OmniTrack/1.0")
+                                        .get()
+                                        .build()
+                                    client.newCall(req).execute().use { resp ->
+                                        if (!resp.isSuccessful) return@withMangaDexPacing
+                                        val body = resp.body?.string() ?: return@withMangaDexPacing
+                                        val data = json.parseToJsonElement(body).jsonObject["data"]?.jsonArray.orEmpty()
+                                        for (node in data) {
+                                            val attrs = node.jsonObject["attributes"]?.jsonObject ?: continue
+                                            val volNum = attrs["volume"]?.jsonPrimitive?.contentOrNull?.toFloatOrNull()?.toInt()
+                                                ?: continue
+                                            val fileName = attrs["fileName"].cleanString() ?: continue
+                                            if (volNum > 0 && !volumeCovers.containsKey(volNum)) {
+                                                volumeCovers[volNum] = "https://uploads.mangadex.org/covers/$resolvedMdId/$fileName.256.jpg"
+                                            }
                                         }
                                     }
+                                } catch (e: Exception) {
+                                    if (e is kotlinx.coroutines.CancellationException) throw e
                                 }
-                            } catch (e: Exception) {
-                                if (e is kotlinx.coroutines.CancellationException) throw e
                             }
                         }
                     }
                     val feedDef = async {
-                        NetworkPacer.withMangaDexPacing {
-                            try {
-                                val req = Request.Builder()
-                                    .url("https://api.mangadex.org/manga/$resolvedMdId/feed?translatedLanguage[]=en&limit=500&order[chapter]=asc")
-                                    .header("User-Agent", "OmniTrack/1.0")
-                                    .get()
-                                    .build()
-                                client.newCall(req).execute().use { resp ->
-                                    if (!resp.isSuccessful) return@withMangaDexPacing
-                                    val body = resp.body?.string() ?: return@withMangaDexPacing
-                                    val data = json.parseToJsonElement(body).jsonObject["data"]?.jsonArray.orEmpty()
-                                    for (node in data) {
-                                        val attrs = node.jsonObject["attributes"]?.jsonObject ?: continue
-                                        val chNum = attrs["chapter"]?.jsonPrimitive?.contentOrNull?.toFloatOrNull()?.toInt()
-                                            ?: continue
-                                        if (chNum <= 0) continue
-                                        val volNum = attrs["volume"]?.jsonPrimitive?.contentOrNull?.toFloatOrNull()?.toInt()
-                                        val cTitle = attrs["title"].cleanString()
-                                        val date = attrs["publishAt"].cleanString()?.take(10)
-                                        val pages = attrs["pages"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
-                                        val existing = feedChaps[chNum]
-                                        if (existing == null || (existing.title.isNullOrBlank() && !cTitle.isNullOrBlank())) {
-                                            feedChaps[chNum] = RawFeedChap(volNum ?: existing?.volNum, chNum, cTitle ?: existing?.title, date ?: existing?.date, pages ?: existing?.pages)
+                        kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                            NetworkPacer.withMangaDexPacing {
+                                try {
+                                    val req = Request.Builder()
+                                        .url("https://api.mangadex.org/manga/$resolvedMdId/feed?translatedLanguage[]=en&limit=500&order[chapter]=asc")
+                                        .header("User-Agent", "OmniTrack/1.0")
+                                        .get()
+                                        .build()
+                                    client.newCall(req).execute().use { resp ->
+                                        if (!resp.isSuccessful) return@withMangaDexPacing
+                                        val body = resp.body?.string() ?: return@withMangaDexPacing
+                                        val data = json.parseToJsonElement(body).jsonObject["data"]?.jsonArray.orEmpty()
+                                        for (node in data) {
+                                            val attrs = node.jsonObject["attributes"]?.jsonObject ?: continue
+                                            val rawChStr = attrs["chapter"]?.jsonPrimitive?.contentOrNull?.trim()
+                                            val rawChDouble = rawChStr?.toDoubleOrNull()
+                                            val volNum = attrs["volume"]?.jsonPrimitive?.contentOrNull?.toFloatOrNull()?.toInt()
+                                                ?: null
+                                            val cTitle = attrs["title"].cleanString()
+                                            val date = attrs["publishAt"].cleanString()?.take(10)
+                                            val pages = attrs["pages"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                                            val isFractional = rawChDouble != null && rawChDouble != kotlin.math.floor(rawChDouble)
+                                            val isExtraTitle = !cTitle.isNullOrBlank() && extraTitleRegex.containsMatchIn(cTitle)
+                                            if (rawChDouble == null || rawChDouble <= 0.0 || isFractional || isExtraTitle) {
+                                                if (volNum != null && volNum > 0) {
+                                                    val extras = volumeExtras.getOrPut(volNum) { mutableListOf() }
+                                                    val labelStr = rawChStr?.takeIf { it.isNotBlank() } ?: "Extra"
+                                                    val titleStr = cTitle?.takeIf { it.isNotBlank() } ?: "Volume $volNum Extra"
+                                                    val alreadyPresent = extras.any {
+                                                        it.label.equals(labelStr, ignoreCase = true) &&
+                                                            it.title.equals(titleStr, ignoreCase = true)
+                                                    }
+                                                    if (!alreadyPresent) {
+                                                        extras.add(
+                                                            RawExtraChap(
+                                                                volNum = volNum,
+                                                                rawCh = rawChDouble ?: Double.MAX_VALUE,
+                                                                label = labelStr,
+                                                                title = titleStr,
+                                                                date = date,
+                                                                pages = pages
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                                continue
+                                            }
+                                            val chNum = rawChDouble.toInt()
+                                            val existing = feedChaps[chNum]
+                                            if (existing == null || (existing.title.isNullOrBlank() && !cTitle.isNullOrBlank())) {
+                                                feedChaps[chNum] = RawFeedChap(volNum ?: existing?.volNum, chNum, cTitle ?: existing?.title, date ?: existing?.date, pages ?: existing?.pages)
+                                            }
                                         }
                                     }
+                                } catch (e: Exception) {
+                                    if (e is kotlinx.coroutines.CancellationException) throw e
                                 }
-                            } catch (e: Exception) {
-                                if (e is kotlinx.coroutines.CancellationException) throw e
                             }
                         }
                     }
@@ -3720,11 +3996,20 @@ class EnrichmentRepository(
                 }
             }
 
+            val feedMaxCh = feedChaps.keys.maxOrNull() ?: 0
+            val mdAggMaxCh = if (resolvedMdId != null && maxOf(feedMaxCh, mdLastCh ?: 0) < 15) {
+                fetchMangaDexAggregateMaxChapter(resolvedMdId) ?: 0
+            } else 0
+
             val totalChapters = maxOf(
                 knownTotalChapters ?: 0,
                 mdLastCh ?: 0,
+                mdAggMaxCh,
                 muInfo?.latestChapter ?: 0,
-                feedChaps.keys.maxOrNull() ?: 0
+                muInfo?.totalStatusChapters ?: 0,
+                comickLastCh ?: 0,
+                feedMaxCh,
+                currentProgressFloor
             ).coerceIn(0, 2000)
 
             val totalVolCount = maxOf(
@@ -3808,10 +4093,34 @@ class EnrichmentRepository(
                             )
                         )
                     }
-                    // Sync accurate chapter counts & drop empty tail volumes if any
+                    // Append any volume extras/omakes cleanly at the END of each volume
+                    for (vol in 1..totalVolCount) {
+                        val extras = volumeExtras[vol]?.sortedBy { it.rawCh }.orEmpty()
+                        if (extras.isEmpty()) continue
+                        val vCover = volumeCovers[vol]
+                        val targetList = epMap.getOrPut(vol) { mutableListOf() }
+                        extras.forEachIndexed { extraIdx, extra ->
+                            val synthNum = 100_000 + vol * 100 + extraIdx + 1
+                            targetList.add(
+                                com.omnitrack.app.data.model.MediaEpisode(
+                                    id = -synthNum.toLong(),
+                                    episodeNumber = synthNum,
+                                    seasonNumber = vol,
+                                    title = extra.title,
+                                    overview = extra.pages?.let { "$it pages" },
+                                    stillUrl = vCover,
+                                    airDate = extra.date,
+                                    runtimeMinutes = null,
+                                    isExtra = true,
+                                    displayNumber = if (extra.rawCh > 0.0 && extra.rawCh < Double.MAX_VALUE) "Ch. ${extra.label}" else "Extra"
+                                )
+                            )
+                        }
+                    }
+                    // Sync accurate regular chapter counts & drop empty tail volumes if any
                     for (idx in seasonsList.indices) {
                         val s = seasonsList[idx]
-                        val cnt = epMap[s.seasonNumber]?.size ?: 0
+                        val cnt = epMap[s.seasonNumber]?.count { !it.isExtra } ?: 0
                         seasonsList[idx] = s.copy(episodeCount = cnt)
                     }
                     seasonsList.removeAll { (epMap[it.seasonNumber]?.isEmpty()) == true }
@@ -4633,13 +4942,20 @@ class EnrichmentRepository(
         }
     }
 
+    fun clearNovelSeriesCacheFor(item: MediaItemEntity) {
+        val cleanTitle = stripNovelEditionSuffix(item.title).lowercase()
+        val prefix = "novel:${item.anilistId ?: item.malId ?: item.bangumiId ?: "${item.platform ?: "AUTO"}:$cleanTitle"}"
+        novelSeriesContentCache.keys.removeAll { it.startsWith(prefix) || (cleanTitle.isNotBlank() && it.contains(cleanTitle)) }
+    }
+
     suspend fun fetchNovelVolumesAndChapters(
         item: MediaItemEntity,
         knownTotalChapters: Int? = null,
         knownTotalVolumes: Int? = null
     ): NovelSeriesContent = withContext(Dispatchers.IO) {
         val cleanTitle = stripNovelEditionSuffix(item.title)
-        val cacheKey = "novel:${item.anilistId ?: item.malId ?: item.bangumiId ?: "${item.platform ?: "AUTO"}:${cleanTitle.lowercase()}"}"
+        val totalTag = knownTotalChapters ?: item.totalProgress?.toInt() ?: 0
+        val cacheKey = "novel:${item.anilistId ?: item.malId ?: item.bangumiId ?: "${item.platform ?: "AUTO"}:${cleanTitle.lowercase()}"}:t$totalTag:c${if (item.isCustomEntry) 1 else 0}"
         novelSeriesContentCache[cacheKey]?.let { return@withContext it }
 
         NetworkPacer.coalesce("novel_series_$cacheKey") {
@@ -4764,15 +5080,20 @@ class EnrichmentRepository(
                 }
             } else {
                 // WEB NOVEL: Genuine Books/Parts if present, else 1 continuous All Chapters stream (never 100-ch slices)
-                val totalCh = maxOf(
-                    knownTotalChapters ?: 0,
-                    kitsu?.chapterCount ?: 0,
-                    mu?.totalStatusChapters ?: 0,
-                    mu?.latestChapter ?: 0,
-                    bgm?.chapters ?: 0,
-                    syosetuCh ?: 0,
-                    item.totalProgress?.toInt() ?: 0
-                ).coerceIn(0, 5000)
+                val manualTotal = item.totalProgress?.toInt()?.takeIf { it > 0 }
+                val totalCh = if (item.isCustomEntry && manualTotal != null) {
+                    manualTotal.coerceIn(0, 5000)
+                } else {
+                    maxOf(
+                        knownTotalChapters ?: 0,
+                        kitsu?.chapterCount ?: 0,
+                        mu?.totalStatusChapters ?: 0,
+                        mu?.latestChapter ?: 0,
+                        bgm?.chapters ?: 0,
+                        syosetuCh ?: 0,
+                        manualTotal ?: 0
+                    ).coerceIn(0, 5000)
+                }
                 totalCount = totalCh.takeIf { it > 0 }
 
                 if (totalCh > 0) {

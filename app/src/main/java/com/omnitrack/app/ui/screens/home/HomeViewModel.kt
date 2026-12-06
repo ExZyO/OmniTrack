@@ -109,6 +109,32 @@ class HomeViewModel(
 
     private val _categoryDiscoverShelves = MutableStateFlow<Map<HomeRowKey, List<SearchResultItem>>>(emptyMap())
     val categoryDiscoverShelves: StateFlow<Map<HomeRowKey, List<SearchResultItem>>> = _categoryDiscoverShelves.asStateFlow()
+
+    private val _addonRails = MutableStateFlow<List<com.omnitrack.app.data.addons.AddonCatalogRail>>(emptyList())
+    val addonRails: StateFlow<List<com.omnitrack.app.data.addons.AddonCatalogRail>> = _addonRails.asStateFlow()
+    private var lastAddonSettingsSignature: String = ""
+
+    fun loadCatalogAddonRails(
+        settings: com.omnitrack.app.data.preferences.CatalogAddonsSettings,
+        force: Boolean = false
+    ) {
+        val sig = settings.addons.filter { it.enabled }.joinToString("|") {
+            "${it.id}:${it.manifestUrl}:${it.showOnHome}:${it.showInDiscover}:${it.catalogs.size}"
+        }
+        if (sig.isBlank()) {
+            lastAddonSettingsSignature = ""
+            _addonRails.value = emptyList()
+            return
+        }
+        if (!force && sig == lastAddonSettingsSignature && _addonRails.value.isNotEmpty()) return
+        lastAddonSettingsSignature = sig
+        viewModelScope.launch {
+            val rails = runCatching {
+                com.omnitrack.app.data.addons.CatalogAddonRepository.fetchAllAddonRails(settings)
+            }.getOrDefault(emptyList())
+            _addonRails.value = rails
+        }
+    }
     private val loadingDiscoverShelves = java.util.Collections.synchronizedSet(mutableSetOf<HomeRowKey>())
     private val homeDiscoverPages = java.util.concurrent.ConcurrentHashMap<HomeRowKey, Int>()
 
@@ -212,11 +238,86 @@ class HomeViewModel(
     }.distinctUntilChanged().stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = HomeUiState()
+        initialValue = HomeUiState(
+            mediaSummaries = com.omnitrack.app.data.preferences.PreferenceManager.cachedStartupSummaries,
+            allMediaSummaries = com.omnitrack.app.data.preferences.PreferenceManager.cachedStartupSummaries,
+            isLoading = com.omnitrack.app.data.preferences.PreferenceManager.cachedStartupSummaries.isEmpty(),
+            isSeeded = com.omnitrack.app.data.preferences.PreferenceManager.cachedStartupSummaries.isNotEmpty()
+        )
     )
 
     init {
         initializeLibraryMaintenance()
+    }
+
+    private fun launchQuietStartupExternalSync() {
+        if (hasRunStartupExternalSync) return
+        hasRunStartupExternalSync = true
+        viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(1_800L)
+            val app = runCatching { com.omnitrack.app.OmniTrackApplication.instance }.getOrNull() ?: return@launch
+            val prefManager = app.preferenceManager
+
+            // 1. Quiet Chimanew startup sync (stores any error in settings instead of noisy popups)
+            runCatching {
+                val chimanewSettings = prefManager.chimanewBridgeSettings.first()
+                if (chimanewSettings.autoSyncOnStartup &&
+                    com.omnitrack.app.data.launcher.ExternalAppLauncher.findInstalledChimanewPackage(app) != null
+                ) {
+                    val res = com.omnitrack.app.data.chimanew.ChimanewBridgeManager.syncFromInstalledChimanew(
+                        context = app,
+                        repository = repository,
+                        preferenceManager = prefManager
+                    )
+                    res.fold(
+                        onSuccess = {
+                            if (!chimanewSettings.lastStartupError.isNullOrBlank()) {
+                                prefManager.updateChimanewBridgeSettings { it.copy(lastStartupError = null) }
+                            }
+                        },
+                        onFailure = { err ->
+                            val msg = err.message?.takeIf { it.isNotBlank() } ?: "Could not connect to Chimanew"
+                            prefManager.updateChimanewBridgeSettings { it.copy(lastStartupError = msg) }
+                        }
+                    )
+                }
+            }
+
+            // 2. Quiet Moon+ Reader Pro startup sync (progress + shelves as categories)
+            runCatching {
+                val localSettings = prefManager.localBooksSettings.first()
+                val moonUri = localSettings.moonSyncFolderUri?.takeIf { it.isNotBlank() }
+                if (localSettings.autoSyncOnReturn && moonUri != null) {
+                    val res = com.omnitrack.app.data.localbooks.MoonReaderSyncParser.syncFromMoonFolder(
+                        context = app,
+                        folderUriString = moonUri,
+                        repository = repository,
+                        preferenceManager = prefManager
+                    )
+                    if (res.matchedBooks > 0 || res.shelfBooksFound > 0) {
+                        prefManager.updateLocalBooksSettings { it.copy(moonLastSyncedMs = System.currentTimeMillis()) }
+                    }
+                }
+                // 3. Quiet incremental EPUB folder check for newly added books (no-op when unchanged)
+                if (localSettings.autoSyncOnReturn && localSettings.folders.isNotEmpty()) {
+                    val addedNewEpubs = com.omnitrack.app.data.localbooks.LocalEpubScanner.autoScanNewEpubsSilently(
+                        context = app,
+                        folders = localSettings.folders,
+                        settings = localSettings,
+                        repository = repository,
+                        prefManager = prefManager
+                    )
+                    if (addedNewEpubs > 0 && moonUri != null) {
+                        com.omnitrack.app.data.localbooks.MoonReaderSyncParser.syncFromMoonFolder(
+                            context = app,
+                            folderUriString = moonUri,
+                            repository = repository,
+                            preferenceManager = prefManager
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun initializeLibraryMaintenance() {
@@ -232,7 +333,9 @@ class HomeViewModel(
                 }
                 val items = repository.getAllMediaSummaries().first()
                 _isLoading.value = false
-                if (items.isNotEmpty()) {
+                launchQuietStartupExternalSync()
+                if (items.isNotEmpty() && !hasRunLegacyMaintenance) {
+                    hasRunLegacyMaintenance = true
                     // Smart sync canonical ID updates without requiring data wipe
                     val allItems = repository.getAllMedia().first()
                     for (existing in allItems) {
@@ -370,10 +473,16 @@ class HomeViewModel(
         viewModelScope.launch {
             _isLoadingCalendar.value = true
             try {
-                val fetched = releaseCalendarRepository.fetchWeeklyAiringSchedule(
+                val baseFetched = releaseCalendarRepository.fetchWeeklyAiringSchedule(
                     force = force || needsLocalizedBackfill,
                     daysAhead = daysAhead
                 )
+                val libraryItems = runCatching { repository.getAllMedia().first() }.getOrDefault(emptyList())
+                val novelVolumes = runCatching {
+                    releaseCalendarRepository.fetchLibraryNovelVolumeReleases(libraryItems, daysAhead = daysAhead)
+                }.getOrDefault(emptyList())
+                val fetched = (baseFetched + novelVolumes)
+                    .distinctBy { "${it.id}_${it.airingAtEpochSec}" }
                 _rawCalendarReleases.value = fetched
                 loadedCalendarWindowDays = maxOf(loadedCalendarWindowDays, daysAhead)
                 releaseCalendarRepository.saveCachedScheduleToDisk(
@@ -606,7 +715,10 @@ class HomeViewModel(
         onAdded: (Long) -> Unit = {}
     ) {
         viewModelScope.launch {
-            val entity = searchResult.toMediaItemEntity(status)
+            val enrichedSearch = runCatching {
+                com.omnitrack.app.data.addons.CatalogAddonRepository.enrichAddonItemForLibraryOrPreview(searchResult)
+            }.getOrDefault(searchResult)
+            val entity = enrichedSearch.toMediaItemEntity(status)
             val newId = repository.insertMedia(entity)
             if (newId > 0L) {
                 runCatching {
@@ -636,12 +748,17 @@ class HomeViewModel(
                 _heroClearLogos.update { missingFromMem + it }
             }
         }
+        val pref = PreferenceManager.cachedPreferredTitleLanguage
         val missing = entries.filter { (key, entity) ->
+            val currentUrl = _heroClearLogos.value[key]
+            val isUpgradableTmdb = (entity.mediaType == MediaType.MOVIE || entity.mediaType == MediaType.SHOW) &&
+                pref != com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE &&
+                currentUrl?.contains("image.tmdb.org", ignoreCase = true) == true
             key.isNotBlank() &&
-                !_heroClearLogos.value.containsKey(key) &&
+                (!_heroClearLogos.value.containsKey(key) || isUpgradableTmdb) &&
                 key !in _resolvedEmptyHeroLogoKeys.value &&
                 (entity.mediaType == MediaType.MOVIE || entity.mediaType == MediaType.SHOW || entity.mediaType == MediaType.ANIME) &&
-                ((entity.tmdbId ?: 0L) > 0L || (entity.anilistId ?: 0L) > 0L) &&
+                ((entity.tmdbId ?: 0L) > 0L || (entity.anilistId ?: 0L) > 0L || !entity.imdbId.isNullOrBlank()) &&
                 inFlightHeroLogos.add(key)
         }
         if (missing.isEmpty()) return
@@ -661,6 +778,15 @@ class HomeViewModel(
                             _heroClearLogos.update { it + (key to url) }
                             runCatching {
                                 com.omnitrack.app.OmniTrackApplication.instance.preferenceManager.putHeroClearLogo(key, url)
+                            }
+                            if (entity.id > 0L && url != entity.clearartUrl) {
+                                runCatching {
+                                    repository.getMediaByIdOnce(entity.id)?.let { live ->
+                                        if (live.clearartUrl != url) {
+                                            repository.updateMedia(live.copy(clearartUrl = url))
+                                        }
+                                    }
+                                }
                             }
                         } else {
                             _resolvedEmptyHeroLogoKeys.update { it + key }
@@ -759,14 +885,22 @@ class HomeViewModel(
             MediaType.GAME -> homeSearchRepository.fetchDiscoverGamesShelves(def.shelfKey, page)
             MediaType.VISUAL_NOVEL -> homeSearchRepository.fetchDiscoverVisualNovelsShelves(def.shelfKey, page)
             MediaType.FANFICTION -> {
-                if (def.shelfKey.startsWith("wattpad_")) {
-                    val wpCookie = com.omnitrack.app.OmniTrackApplication.instance.trackerTokenManager
-                        .getFanficCookie(com.omnitrack.app.data.model.FanficSite.WATTPAD)
-                    com.omnitrack.app.data.fanfic.FanficSiteEngine.fetchWattpadDiscoverShelf(def.shelfKey, page, wpCookie)
-                } else {
-                    val ao3Cookie = com.omnitrack.app.OmniTrackApplication.instance.trackerTokenManager
-                        .getFanficCookie(com.omnitrack.app.data.model.FanficSite.AO3)
-                    com.omnitrack.app.data.fanfic.FanficSiteEngine.fetchAo3DiscoverShelf(def.shelfKey, page, ao3Cookie)
+                when {
+                    def.shelfKey.startsWith("wattpad_") -> {
+                        val wpCookie = com.omnitrack.app.OmniTrackApplication.instance.trackerTokenManager
+                            .getFanficCookie(com.omnitrack.app.data.model.FanficSite.WATTPAD)
+                        com.omnitrack.app.data.fanfic.FanficSiteEngine.fetchWattpadDiscoverShelf(def.shelfKey, page, wpCookie)
+                    }
+                    def.shelfKey.startsWith("aff_") -> {
+                        val affCookie = com.omnitrack.app.OmniTrackApplication.instance.trackerTokenManager
+                            .getFanficCookie(com.omnitrack.app.data.model.FanficSite.ASIANFANFICS)
+                        com.omnitrack.app.data.fanfic.FanficSiteEngine.fetchAsianfanficsDiscoverShelf(def.shelfKey, page, affCookie)
+                    }
+                    else -> {
+                        val ao3Cookie = com.omnitrack.app.OmniTrackApplication.instance.trackerTokenManager
+                            .getFanficCookie(com.omnitrack.app.data.model.FanficSite.AO3)
+                        com.omnitrack.app.data.fanfic.FanficSiteEngine.fetchAo3DiscoverShelf(def.shelfKey, page, ao3Cookie)
+                    }
                 }
             }
         }
@@ -900,7 +1034,19 @@ class HomeViewModel(
                     HomeRowKey.DISCOVER_MANGA -> homeSearchRepository.fetchDiscoverMangaShelves("trending", nextPage)
                     HomeRowKey.DISCOVER_COMICS -> com.omnitrack.app.data.enrichment.ComicEnrichmentSource()
                         .fetchDiscoverComicsShelves("trending", nextPage)
-                    HomeRowKey.DISCOVER_NOVELS -> homeSearchRepository.fetchDiscoverNovelsShelves("top_webnovels", nextPage)
+                    HomeRowKey.DISCOVER_NOVELS -> coroutineScope {
+                        val wnDef = async { runCatching { homeSearchRepository.fetchDiscoverNovelsShelves("top_webnovels", nextPage) }.getOrDefault(emptyList()) }
+                        val lnDef = async { runCatching { homeSearchRepository.fetchDiscoverNovelsShelves("trending_ln", nextPage) }.getOrDefault(emptyList()) }
+                        val wn = wnDef.await()
+                        val ln = lnDef.await()
+                        val combined = mutableListOf<SearchResultItem>()
+                        val maxLen = maxOf(wn.size, ln.size)
+                        for (i in 0 until maxLen) {
+                            if (i < wn.size) combined.add(wn[i])
+                            if (i < ln.size) combined.add(ln[i])
+                        }
+                        combined.distinctBy { it.title.trim().lowercase() }
+                    }
                     HomeRowKey.DISCOVER_BOOKS -> homeSearchRepository.fetchDiscoverBooksShelves("trending", nextPage)
                     HomeRowKey.DISCOVER_SHOWS -> homeSearchRepository.fetchDiscoverShowsShelves("trending", effectiveTmdbKey, nextPage)
                     HomeRowKey.DISCOVER_MOVIES -> homeSearchRepository.fetchDiscoverMoviesShelves("trending", effectiveTmdbKey, nextPage)
@@ -1061,6 +1207,19 @@ class HomeViewModel(
             for (id in ids) {
                 repository.deleteMediaById(id)
             }
+        }
+    }
+
+    fun batchUnlinkOnlineMetadata(ids: Collection<Long>, onDone: (Int) -> Unit = {}) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val count = runCatching {
+                com.omnitrack.app.data.localbooks.LocalEpubScanner.unlinkOnlineMetadataForLocalEpubs(
+                    repository = repository,
+                    targetMediaIds = ids.toSet()
+                )
+            }.getOrDefault(0)
+            onDone(count)
         }
     }
 
@@ -1690,6 +1849,12 @@ class HomeViewModel(
     }
 
     companion object {
+        @Volatile
+        private var hasRunStartupExternalSync: Boolean = false
+
+        @Volatile
+        private var hasRunLegacyMaintenance: Boolean = false
+
         fun factory(
             repository: MediaRepository,
             coverCache: com.omnitrack.app.data.cache.CoverCache? = null,

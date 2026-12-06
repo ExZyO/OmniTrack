@@ -1,5 +1,6 @@
 package com.omnitrack.app.ui.screens.home.views
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,8 +17,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -33,17 +36,21 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SyncAlt
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +81,14 @@ import com.omnitrack.app.ui.theme.AmoledBlack
 import com.omnitrack.app.ui.theme.TextPrimary
 import com.omnitrack.app.ui.theme.TextSecondary
 
+private enum class SettingsSection(val title: String) {
+    APPEARANCE("Appearance & Layout"),
+    LIBRARY_TRACKING("Library & Tracking"),
+    BACKUP_DATA("Backup & Data"),
+    ADVANCED("Advanced"),
+    ABOUT("About & Updates")
+}
+
 private data class SettingRowEntry(
     val icon: ImageVector,
     val title: String,
@@ -92,6 +107,10 @@ fun SettingsView(
     onNavigateToVisualPresentation: () -> Unit = {},
     onNavigateToDetailsPageLayout: () -> Unit = {},
     onNavigateToManageCategories: () -> Unit = {},
+    onNavigateToExternalApps: () -> Unit = {},
+    onNavigateToLocalBooks: () -> Unit = {},
+    onNavigateToChimanewBridge: () -> Unit = {},
+    onNavigateToCatalogAddons: () -> Unit = {},
     onOpenHomeCustomizer: () -> Unit = {},
     onOpenDiscoverCustomizer: () -> Unit = {},
     onOpenFanficSites: () -> Unit = {},
@@ -109,9 +128,11 @@ fun SettingsView(
         initial = com.omnitrack.app.data.preferences.ReleaseAlertSettings()
     )
     val tokens by tokenManager.tokens.collectAsState(initial = TrackerTokens())
+    val mdblistApiKey by prefManager.mdblistApiKey.collectAsState(initial = "")
+    val mdblistTrackerEnabled by prefManager.mdblistTrackerEnabled.collectAsState(initial = false)
     val fanficConnectedSites by tokenManager.fanficConnectedSites.collectAsState(initial = emptySet())
 
-    val connectedCount = remember(tokens) {
+    val connectedCount = remember(tokens, mdblistApiKey, mdblistTrackerEnabled) {
         listOf(
             tokens.anilistToken,
             tokens.malToken,
@@ -123,11 +144,12 @@ fun SettingsView(
             tokens.bangumiToken,
             tokens.tmdbToken,
             tokens.igdbToken,
-            tokens.hardcoverToken
+            tokens.hardcoverToken,
+            tokens.mdblistToken ?: if (mdblistTrackerEnabled && mdblistApiKey.isNotBlank()) mdblistApiKey else null
         ).count { !it.isNullOrBlank() }
     }
 
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var showApiConfigSheet by remember { mutableStateOf(false) }
     var showBackupRestoreSheet by remember { mutableStateOf(false) }
     var showTrackerAccountsSheet by remember { mutableStateOf(false) }
@@ -135,45 +157,6 @@ fun SettingsView(
     var showEpisodeLayoutSheet by remember { mutableStateOf(false) }
     var showPerformanceSheet by remember { mutableStateOf(false) }
     var showReleaseAlertsSheet by remember { mutableStateOf(false) }
-
-    val accountRows = listOf(
-        SettingRowEntry(
-            icon = Icons.Default.CloudSync,
-            title = "Tracker Accounts",
-            keywords = "anilist mal trakt simkl bangumi vndb steam hardcover sync import login",
-            trailingText = if (connectedCount > 0) "$connectedCount linked" else null,
-            accentIcon = connectedCount > 0,
-            onClick = { showTrackerAccountsSheet = true }
-        ),
-        SettingRowEntry(
-            icon = Icons.Default.Public,
-            title = "Fanfiction Sites & Import",
-            keywords = "fanfic ao3 ffn fanfiction spacebattles sufficient velocity qq cookies bookmarks",
-            trailingText = if (fanficConnectedSites.isNotEmpty()) "${fanficConnectedSites.size} sites" else null,
-            accentIcon = fanficConnectedSites.isNotEmpty(),
-            onClick = onOpenFanficSites
-        ),
-        SettingRowEntry(
-            icon = Icons.Default.Key,
-            title = "API Keys & Integrations",
-            keywords = "api key tmdb igdb gemini steamgriddb omdb mdblist klipy gif secret comic vine metron",
-            onClick = { showApiConfigSheet = true }
-        ),
-        SettingRowEntry(
-            icon = Icons.Default.Archive,
-            title = "Backup, Restore & Repair",
-            keywords = "backup restore export import json csv xml artwork repair health check",
-            onClick = { showBackupRestoreSheet = true }
-        ),
-        SettingRowEntry(
-            icon = Icons.Default.NotificationsActive,
-            title = "Release Alerts (Discord / Telegram)",
-            keywords = "release alerts notifications discord webhook telegram bot episode drop",
-            trailingText = if (alertSettings.enabled) "Active" else null,
-            accentIcon = alertSettings.enabled,
-            onClick = { showReleaseAlertsSheet = true }
-        )
-    )
 
     val appearanceRows = listOf(
         SettingRowEntry(
@@ -200,7 +183,7 @@ fun SettingsView(
         SettingRowEntry(
             icon = Icons.Default.ViewCarousel,
             title = "Details Page Layout",
-            keywords = "details layout sections reorder drag",
+            keywords = "details layout sections reorder drag quick launch button",
             onClick = onNavigateToDetailsPageLayout
         ),
         SettingRowEntry(
@@ -212,14 +195,8 @@ fun SettingsView(
         SettingRowEntry(
             icon = Icons.Default.Image,
             title = "Artwork Priority",
-            keywords = "artwork priority cover banner provider anilist tmdb openlibrary",
+            keywords = "artwork priority cover banner provider anilist tmdb openlibrary local epub",
             onClick = onNavigateToArtworkPriority
-        ),
-        SettingRowEntry(
-            icon = Icons.Default.Folder,
-            title = "Categories & Media Types",
-            keywords = "categories media types hide disable reorder games anime comics fanfiction folders tabs library chimanew order visibility",
-            onClick = onNavigateToManageCategories
         ),
         SettingRowEntry(
             icon = Icons.Default.ViewCarousel,
@@ -229,7 +206,61 @@ fun SettingsView(
         )
     )
 
-    val systemRows = listOf(
+    val libraryTrackingRows = listOf(
+        SettingRowEntry(
+            icon = Icons.Default.CloudSync,
+            title = "Tracker Accounts",
+            keywords = "anilist mal trakt simkl bangumi vndb steam hardcover sync import login",
+            trailingText = if (connectedCount > 0) "$connectedCount linked" else null,
+            accentIcon = connectedCount > 0,
+            onClick = { showTrackerAccountsSheet = true }
+        ),
+        SettingRowEntry(
+            icon = Icons.Default.Folder,
+            title = "Categories & Media Types",
+            keywords = "categories media types hide disable reorder games anime comics fanfiction folders tabs library order visibility",
+            onClick = onNavigateToManageCategories
+        ),
+        SettingRowEntry(
+            icon = Icons.Default.Public,
+            title = "Fanfiction Sites & Import",
+            keywords = "fanfic ao3 ffn fanfiction spacebattles sufficient velocity qq cookies bookmarks",
+            trailingText = if (fanficConnectedSites.isNotEmpty()) "${fanficConnectedSites.size} sites" else null,
+            accentIcon = fanficConnectedSites.isNotEmpty(),
+            onClick = onOpenFanficSites
+        ),
+        SettingRowEntry(
+            icon = Icons.Default.NotificationsActive,
+            title = "Release Alerts (Discord / Telegram)",
+            keywords = "release alerts notifications discord webhook telegram bot episode drop",
+            trailingText = if (alertSettings.enabled) "Active" else null,
+            accentIcon = alertSettings.enabled,
+            onClick = { showReleaseAlertsSheet = true }
+        )
+    )
+
+    val backupDataRows = listOf(
+        SettingRowEntry(
+            icon = Icons.Default.Archive,
+            title = "Backup, Restore & Repair",
+            keywords = "backup restore export import json csv xml artwork repair health check",
+            onClick = { showBackupRestoreSheet = true }
+        ),
+        SettingRowEntry(
+            icon = Icons.Default.Key,
+            title = "API Keys & Integrations",
+            keywords = "api key tmdb igdb gemini steamgriddb omdb mdblist klipy gif secret comic vine metron",
+            onClick = { showApiConfigSheet = true }
+        )
+    )
+
+    val advancedRows = listOf(
+        SettingRowEntry(
+            icon = Icons.Default.SyncAlt,
+            title = "External Apps",
+            keywords = "external apps local books epub novels folders moon reader pro sync mrpro chimanew bridge manga chapters categories tachibk backup catalog addons aiometadata bingecat",
+            onClick = onNavigateToExternalApps
+        ),
         SettingRowEntry(
             icon = Icons.Default.Speed,
             title = "Performance & Smoothness",
@@ -239,18 +270,21 @@ fun SettingsView(
             onClick = { showPerformanceSheet = true }
         ),
         SettingRowEntry(
+            icon = Icons.Default.BugReport,
+            title = "Diagnostics & Live Logcat",
+            keywords = "diagnostics logs logcat debug crash cache",
+            onClick = onOpenDiagnostics
+        )
+    )
+
+    val aboutRows = listOf(
+        SettingRowEntry(
             icon = Icons.Default.SystemUpdate,
             title = "Check for Updates",
             keywords = "update version release github apk actions build",
             trailingText = "v${BuildConfig.VERSION_NAME}",
             accentIcon = true,
             onClick = onCheckUpdate
-        ),
-        SettingRowEntry(
-            icon = Icons.Default.BugReport,
-            title = "Diagnostics & Live Logcat",
-            keywords = "diagnostics logs logcat debug crash cache",
-            onClick = onOpenDiagnostics
         ),
         SettingRowEntry(
             icon = Icons.Default.AutoAwesome,
@@ -262,20 +296,25 @@ fun SettingsView(
             icon = Icons.Default.Info,
             title = "About OmniTrack & Licenses",
             keywords = "about schema version database library count license gpl credits tmdb dantotsu privacy",
-            trailingText = "v27",
+            trailingText = "v31",
             onClick = onOpenAboutLicenses
         )
     )
 
-    val q = searchQuery.trim()
-    val filteredGroups = remember(q, accountRows, appearanceRows, systemRows) {
-        val raw = listOf(
-            "ACCOUNTS & SYNC" to accountRows,
+    val allSections = remember(appearanceRows, libraryTrackingRows, backupDataRows, advancedRows, aboutRows) {
+        listOf(
             "APPEARANCE & LAYOUT" to appearanceRows,
-            "SYSTEM & UPDATES" to systemRows
+            "LIBRARY & TRACKING" to libraryTrackingRows,
+            "BACKUP & DATA" to backupDataRows,
+            "ADVANCED" to advancedRows,
+            "ABOUT & UPDATES" to aboutRows
         )
-        if (q.isEmpty()) raw
-        else raw.mapNotNull { (header, rows) ->
+    }
+
+    val q = searchQuery.trim()
+    val visibleGroups = remember(q, allSections) {
+        if (q.isEmpty()) allSections
+        else allSections.mapNotNull { (header, rows) ->
             val matched = rows.filter { row ->
                 row.title.contains(q, ignoreCase = true) ||
                     row.keywords.contains(q, ignoreCase = true)
@@ -294,7 +333,6 @@ fun SettingsView(
             .padding(bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // Header
         Column(modifier = Modifier.padding(top = 14.dp)) {
             Text(
                 text = "Settings",
@@ -310,7 +348,7 @@ fun SettingsView(
             )
         }
 
-        // Clean Flat Search Bar (Option A)
+        // Clean Flat Search Bar (searches across ALL nested settings)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -355,8 +393,8 @@ fun SettingsView(
             }
         }
 
-        // Frameless Option A Hairline Groups
-        if (filteredGroups.isEmpty()) {
+        // Body: Hairline-separated category groups directly on the main Settings page
+        if (visibleGroups.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -370,7 +408,7 @@ fun SettingsView(
                 )
             }
         } else {
-            filteredGroups.forEach { (sectionTitle, rows) ->
+            visibleGroups.forEach { (sectionTitle, rows) ->
                 SettingsHairlineGroup(
                     title = sectionTitle,
                     rows = rows

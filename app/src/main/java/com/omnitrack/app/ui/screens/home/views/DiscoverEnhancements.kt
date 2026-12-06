@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -877,7 +878,11 @@ fun SwipeDiscoveryQueueSheet(
     onOpenDetails: (SearchResultItem) -> Unit,
     onDismiss: () -> Unit,
     onUndoSkip: ((SearchResultItem) -> Unit)? = null,
-    onUndoAdd: ((SearchResultItem) -> Unit)? = null
+    onUndoAdd: ((SearchResultItem) -> Unit)? = null,
+    promptCategoriesInQueue: Boolean = true,
+    promptGroupInQueue: Boolean = true,
+    onTogglePromptCategoriesInQueue: ((Boolean) -> Unit)? = null,
+    onTogglePromptGroupInQueue: ((Boolean) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -885,6 +890,7 @@ fun SwipeDiscoveryQueueSheet(
     val thresholdPx = with(density) { 105.dp.toPx() }
     val exitOffsetPx = with(density) { 460.dp.toPx() }
     val historyStack = remember { mutableStateListOf<Pair<SearchResultItem, Boolean>>() }
+    var showQueueOptions by remember { mutableStateOf(false) }
 
     val currentItem = queueItems.firstOrNull()
     val nextItem = queueItems.getOrNull(1)
@@ -925,8 +931,81 @@ fun SwipeDiscoveryQueueSheet(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = TextMuted)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onTogglePromptCategoriesInQueue != null || onTogglePromptGroupInQueue != null) {
+                        IconButton(onClick = { showQueueOptions = !showQueueOptions }) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "Queue Options",
+                                tint = if (showQueueOptions) AccentGold else TextMuted
+                            )
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = TextMuted)
+                    }
+                }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showQueueOptions && (onTogglePromptCategoriesInQueue != null || onTogglePromptGroupInQueue != null)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DarkSurfaceElevated)
+                        .border(0.7.dp, GlassBorder, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "QUEUE ADD PROMPTS",
+                        color = AccentGold,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                    if (onTogglePromptCategoriesInQueue != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onTogglePromptCategoriesInQueue(!promptCategoriesInQueue) },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Ask for Categories when adding",
+                                color = TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            androidx.compose.material3.Switch(
+                                checked = promptCategoriesInQueue,
+                                onCheckedChange = onTogglePromptCategoriesInQueue
+                            )
+                        }
+                    }
+                    if (onTogglePromptGroupInQueue != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onTogglePromptGroupInQueue(!promptGroupInQueue) },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Ask for Groups when adding",
+                                color = TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            androidx.compose.material3.Switch(
+                                checked = promptGroupInQueue,
+                                onCheckedChange = onTogglePromptGroupInQueue
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1114,72 +1193,92 @@ fun SwipeDiscoveryQueueSheet(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedButton(
                             onClick = { triggerSwipe(-1) },
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(0.8.dp, GlassBorder),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(0.85f)
                                 .height(44.dp)
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text("Skip", color = TextSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Default.Close, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Skip",
+                                color = TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         if (onUndoSkip != null || onUndoAdd != null) {
-                            OutlinedButton(
-                                onClick = {
-                                    if (!isCommitting && historyStack.isNotEmpty()) {
-                                        val (lastItem, wasAdded) = historyStack.removeAt(historyStack.lastIndex)
-                                        if (wasAdded) {
-                                            onUndoAdd?.invoke(lastItem) ?: onUndoSkip?.invoke(lastItem)
-                                        } else {
-                                            onUndoSkip?.invoke(lastItem)
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(
+                                        0.8.dp,
+                                        if (historyStack.isNotEmpty()) GlassBorder else Color.White.copy(alpha = 0.04f),
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable(enabled = historyStack.isNotEmpty()) {
+                                        if (!isCommitting && historyStack.isNotEmpty()) {
+                                            val (lastItem, wasAdded) = historyStack.removeAt(historyStack.lastIndex)
+                                            if (wasAdded) {
+                                                onUndoAdd?.invoke(lastItem) ?: onUndoSkip?.invoke(lastItem)
+                                            } else {
+                                                onUndoSkip?.invoke(lastItem)
+                                            }
                                         }
-                                    }
-                                },
-                                enabled = historyStack.isNotEmpty(),
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(
-                                    0.8.dp,
-                                    if (historyStack.isNotEmpty()) GlassBorder else Color.White.copy(alpha = 0.04f)
-                                ),
-                                contentPadding = PaddingValues(horizontal = 10.dp),
-                                modifier = Modifier.height(44.dp)
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.Undo,
                                     contentDescription = "Undo",
                                     tint = if (historyStack.isNotEmpty()) TextPrimary else TextMuted.copy(alpha = 0.35f),
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                         }
-                        OutlinedButton(
-                            onClick = {
-                                onDismiss()
-                                onOpenDetails(currentItem)
-                            },
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(0.8.dp, GlassBorder),
-                            contentPadding = PaddingValues(horizontal = 10.dp),
-                            modifier = Modifier.height(44.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(0.8.dp, GlassBorder, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onDismiss()
+                                    onOpenDetails(currentItem)
+                                },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Info, contentDescription = "Details", tint = TextPrimary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Info, contentDescription = "Details", tint = TextPrimary, modifier = Modifier.size(17.dp))
                         }
                         Button(
                             onClick = { triggerSwipe(1) },
                             shape = RoundedCornerShape(8.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = OnAccentColor),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .weight(1.3f)
                                 .height(44.dp)
                         ) {
-                            Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text("Plan to Watch", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Plan to Watch",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }

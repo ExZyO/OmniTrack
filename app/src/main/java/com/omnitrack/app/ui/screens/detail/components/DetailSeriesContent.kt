@@ -47,12 +47,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.LibraryAdd
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewAgenda
@@ -129,6 +131,8 @@ class DetailSeriesUiState(
     var activeFilter by mutableStateOf("ALL")
     var currentSeasonViewMode by mutableStateOf(initialSeasonViewMode)
     var currentLayoutMode by mutableStateOf(initialLayoutMode)
+    var horizontalJumpTick by mutableStateOf(0)
+    var horizontalJumpTargetIdx by mutableStateOf(0)
 }
 
 @Composable
@@ -161,29 +165,35 @@ private fun computeResumeEpisodeIndex(
     if (useProgressAsWatchedTruth) {
         val ch = currentTotalProgress ?: 0
         if (ch <= 0) return 0
-        val nextIdx = episodes.indexOfFirst { it.episodeNumber > ch }
+        val nextIdx = episodes.indexOfFirst { !it.isExtra && it.episodeNumber > ch }
         if (nextIdx >= 0) return nextIdx
-        val lastIdx = episodes.indexOfLast { it.episodeNumber <= ch }
+        val lastIdx = episodes.indexOfLast { !it.isExtra && it.episodeNumber <= ch }
         return if (lastIdx >= 0) lastIdx else 0
     }
     val lastWatchedEpNum = episodes
-        .filter { (it.seasonNumber to it.episodeNumber) in watchedEpisodes }
+        .filter { !it.isExtra && (it.seasonNumber to it.episodeNumber) in watchedEpisodes }
         .maxOfOrNull { it.episodeNumber }
     if (lastWatchedEpNum != null) {
-        val nextIdx = episodes.indexOfFirst { it.episodeNumber > lastWatchedEpNum }
+        val nextIdx = episodes.indexOfFirst { !it.isExtra && it.episodeNumber > lastWatchedEpNum }
         if (nextIdx >= 0) return nextIdx
-        return episodes.indexOfLast { it.episodeNumber == lastWatchedEpNum }
-            .takeIf { it >= 0 } ?: episodes.lastIndex
+        return episodes.indexOfLast { !it.isExtra && it.episodeNumber == lastWatchedEpNum }
+            .takeIf { it >= 0 } ?: episodes.indexOfLast { !it.isExtra }.coerceAtLeast(0)
     }
     val totalProg = currentTotalProgress ?: 0
+    if (isMangaMode && totalProg > 0) {
+        val nextIdx = episodes.indexOfFirst { !it.isExtra && it.episodeNumber > totalProg }
+        if (nextIdx >= 0) return nextIdx
+        val lastIdx = episodes.indexOfLast { !it.isExtra && it.episodeNumber <= totalProg }
+        if (lastIdx >= 0) return lastIdx
+    }
     if (!isMangaMode && watchedEpisodes.isEmpty() && totalProg > 0 && selectedSeasonNumber > 0) {
         val priorCount = seasons
             .filter { it.seasonNumber in 1 until selectedSeasonNumber }
-            .sumOf { s -> maxOf(s.episodeCount, episodesBySeason[s.seasonNumber]?.size ?: 0) }
+            .sumOf { s -> maxOf(s.episodeCount, episodesBySeason[s.seasonNumber]?.count { !it.isExtra } ?: 0) }
         val watchedInThisSeason = (totalProg - priorCount).coerceAtLeast(0)
         if (watchedInThisSeason > 0) {
-            val nextIdx = episodes.indexOfFirst { it.episodeNumber > watchedInThisSeason }
-            return if (nextIdx >= 0) nextIdx else episodes.lastIndex
+            val nextIdx = episodes.indexOfFirst { !it.isExtra && it.episodeNumber > watchedInThisSeason }
+            return if (nextIdx >= 0) nextIdx else episodes.indexOfLast { !it.isExtra }.coerceAtLeast(0)
         }
     }
     return 0
@@ -223,7 +233,12 @@ fun LazyListScope.detailSeriesItems(
     onOpenManageSeasons: (() -> Unit)? = null,
     linkedSeasonEntities: Map<Int, com.omnitrack.app.data.db.entity.MediaItemEntity> = emptyMap(),
     currentMediaId: Long = -1L,
-    onJumpToVerticalEpisodeOffset: ((Int) -> Unit)? = null
+    onJumpToVerticalEpisodeOffset: ((Int) -> Unit)? = null,
+    localEpubByVolumeNumber: Map<Int, com.omnitrack.app.data.db.entity.LocalEpubFileEntity> = emptyMap(),
+    onOpenLocalEpub: ((com.omnitrack.app.data.db.entity.LocalEpubFileEntity) -> Unit)? = null,
+    onLinkLocalEpubToVolume: ((Int) -> Unit)? = null,
+    horizontalJumpTick: Int = 0,
+    horizontalJumpTargetIdx: Int = 0
 ) {
     if (seasons.isEmpty() && episodes.isEmpty() && episodesBySeason.isEmpty()) {
         return
@@ -241,6 +256,9 @@ fun LazyListScope.detailSeriesItems(
             (watchedEpisodes.isEmpty() && (currentTotalProgress ?: 0) > 0)
         )
     fun isEpWatched(ep: MediaEpisode): Boolean {
+        if (ep.isExtra) {
+            return (ep.seasonNumber to ep.episodeNumber) in watchedEpisodes
+        }
         return if (useProgressAsWatchedTruth) {
             ep.episodeNumber <= (currentTotalProgress ?: 0)
         } else {
@@ -459,165 +477,16 @@ fun LazyListScope.detailSeriesItems(
                         text = if (isMangaMode) "$watchedInSeason of $totalInSeason read" else "$watchedInSeason of $totalInSeason watched",
                         color = Color.White.copy(alpha = 0.85f),
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (isMangaMode && onStepProgress != null) {
-                        val chValue = currentTotalProgress ?: watchedEpisodes.size
-                        val unitPrefix = if (isLightNovelVolumeMode) "Vol." else "Ch."
-                        Row(
-                            modifier = Modifier
-                                .height(28.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color.White.copy(alpha = 0.08f)),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .height(28.dp)
-                                    .clickable { onStepProgress(-1) }
-                                    .padding(horizontal = 9.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "−1",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White.copy(alpha = 0.88f)
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .height(16.dp)
-                                    .background(Color.White.copy(alpha = 0.10f))
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .height(28.dp)
-                                    .then(
-                                        if (onJumpToProgress != null) Modifier.clickable { seriesState.showJumpDialog = true }
-                                        else Modifier
-                                    )
-                                    .padding(horizontal = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "$unitPrefix $chValue",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                                if (onJumpToProgress != null) {
-                                    Icon(
-                                        imageVector = Icons.Default.Keyboard,
-                                        contentDescription = "Jump",
-                                        tint = Color.White.copy(alpha = 0.65f),
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .height(16.dp)
-                                    .background(Color.White.copy(alpha = 0.10f))
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .height(28.dp)
-                                    .clickable { onStepProgress(1) }
-                                    .padding(horizontal = 9.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "+1",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = com.omnitrack.app.ui.theme.AccentGold
-                                )
-                            }
-                        }
-                    }
-
-                    val effectiveRenderMode = if (!isLightNovelVolumeMode && seriesState.currentLayoutMode == EpisodeLayoutMode.POSTER_GRID) {
-                        EpisodeLayoutMode.LIST
-                    } else {
-                        seriesState.currentLayoutMode
-                    }
-                    val resumeEpIdx = computeResumeEpisodeIndex(
-                        episodes = filteredSeasonEpisodes,
-                        watchedEpisodes = watchedEpisodes,
-                        seasons = seasons,
-                        episodesBySeason = episodesBySeason,
-                        selectedSeasonNumber = selectedSeasonNumber,
-                        useProgressAsWatchedTruth = useProgressAsWatchedTruth,
-                        currentTotalProgress = currentTotalProgress,
-                        isMangaMode = isMangaMode
-                    )
-                    if (!isMangaMode &&
-                        effectiveRenderMode != EpisodeLayoutMode.HORIZONTAL &&
-                        onJumpToVerticalEpisodeOffset != null &&
-                        resumeEpIdx > 0 &&
-                        resumeEpIdx < filteredSeasonEpisodes.size
-                    ) {
-                        val nextEpNum = filteredSeasonEpisodes[resumeEpIdx].episodeNumber
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .clickable { onJumpToVerticalEpisodeOffset(resumeEpIdx) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Next: E$nextEpNum",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
-                            )
-                        }
-                    }
-
-                    val hasFillersInSeason = seasonEpisodes.any { it.isFiller }
-                    if (hasFillersInSeason) {
-                        Box(
-                            modifier = Modifier
-                                .height(28.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (isFillerSkipEnabled) AccentJade.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f))
-                                .clickable { onToggleSkipFillers?.invoke() }
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                if (isFillerSkipEnabled) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = null,
-                                        tint = AccentJade,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                                Text(
-                                    text = "Skip fillers",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isFillerSkipEnabled) AccentJade else Color.White.copy(alpha = 0.85f)
-                                )
-                            }
-                        }
-                    }
-
                     if (!showSeasonsBlock && onOpenManageSeasons != null && !isMangaMode && !isLightNovelVolumeMode) {
                         IconButton(
                             onClick = onOpenManageSeasons,
@@ -673,6 +542,188 @@ fun LazyListScope.detailSeriesItems(
                             tint = AccentJade,
                             modifier = Modifier.size(19.dp)
                         )
+                    }
+                }
+            }
+
+            val effectiveRenderMode = if (!isLightNovelVolumeMode && seriesState.currentLayoutMode == EpisodeLayoutMode.POSTER_GRID) {
+                EpisodeLayoutMode.LIST
+            } else {
+                seriesState.currentLayoutMode
+            }
+            val resumeEpIdx = computeResumeEpisodeIndex(
+                episodes = filteredSeasonEpisodes,
+                watchedEpisodes = watchedEpisodes,
+                seasons = seasons,
+                episodesBySeason = episodesBySeason,
+                selectedSeasonNumber = selectedSeasonNumber,
+                useProgressAsWatchedTruth = useProgressAsWatchedTruth,
+                currentTotalProgress = currentTotalProgress,
+                isMangaMode = isMangaMode
+            )
+            val canJumpNext = when (effectiveRenderMode) {
+                EpisodeLayoutMode.HORIZONTAL -> true
+                else -> onJumpToVerticalEpisodeOffset != null
+            }
+            val showNextPill = canJumpNext &&
+                resumeEpIdx > 0 &&
+                resumeEpIdx < filteredSeasonEpisodes.size &&
+                !filteredSeasonEpisodes[resumeEpIdx].isExtra
+            val hasFillersInSeason = seasonEpisodes.any { it.isFiller }
+            val showCompactControlsRow = (isMangaMode && onStepProgress != null) || showNextPill || hasFillersInSeason
+
+            if (showCompactControlsRow) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isMangaMode && onStepProgress != null) {
+                        val chValue = currentTotalProgress ?: watchedEpisodes.size
+                        val unitPrefix = if (isLightNovelVolumeMode) "Vol." else "Ch."
+                        Row(
+                            modifier = Modifier
+                                .height(26.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color.White.copy(alpha = 0.08f)),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .height(26.dp)
+                                    .clickable { onStepProgress(-1) }
+                                    .padding(horizontal = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "−1",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White.copy(alpha = 0.88f)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(14.dp)
+                                    .background(Color.White.copy(alpha = 0.10f))
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .height(26.dp)
+                                    .then(
+                                        if (onJumpToProgress != null) Modifier.clickable { seriesState.showJumpDialog = true }
+                                        else Modifier
+                                    )
+                                    .padding(horizontal = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "$unitPrefix $chValue",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                                if (onJumpToProgress != null) {
+                                    Icon(
+                                        imageVector = Icons.Default.Keyboard,
+                                        contentDescription = "Jump",
+                                        tint = Color.White.copy(alpha = 0.65f),
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(14.dp)
+                                    .background(Color.White.copy(alpha = 0.10f))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .height(26.dp)
+                                    .clickable { onStepProgress(1) }
+                                    .padding(horizontal = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "+1",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = com.omnitrack.app.ui.theme.AccentGold
+                                )
+                            }
+                        }
+                    }
+
+                    if (showNextPill) {
+                        val nextEpNum = filteredSeasonEpisodes[resumeEpIdx].episodeNumber
+                        val nextLabel = when {
+                            isLightNovelVolumeMode -> "Next: Vol $nextEpNum"
+                            isMangaMode -> "Next: Ch $nextEpNum"
+                            else -> "Next: E$nextEpNum"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(26.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable {
+                                    if (effectiveRenderMode == EpisodeLayoutMode.HORIZONTAL) {
+                                        seriesState.horizontalJumpTargetIdx = resumeEpIdx
+                                        seriesState.horizontalJumpTick++
+                                    } else {
+                                        val rowOffset = if (isLightNovelVolumeMode && effectiveRenderMode == EpisodeLayoutMode.POSTER_GRID) {
+                                            resumeEpIdx / 3
+                                        } else {
+                                            resumeEpIdx
+                                        }
+                                        onJumpToVerticalEpisodeOffset?.invoke(rowOffset)
+                                    }
+                                }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = nextLabel,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    if (hasFillersInSeason) {
+                        Box(
+                            modifier = Modifier
+                                .height(26.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (isFillerSkipEnabled) AccentJade.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f))
+                                .clickable { onToggleSkipFillers?.invoke() }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (isFillerSkipEnabled) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = AccentJade,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "Skip fillers",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isFillerSkipEnabled) AccentJade else Color.White.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -752,6 +803,9 @@ fun LazyListScope.detailSeriesItems(
                 onToggleWatched = handleEpisodeClick,
                 onOpenDetail = onOpenEpisodeDetail,
                 onLongPress = { seriesState.activeActionSheetEpisode = it },
+                localEpubByVolumeNumber = localEpubByVolumeNumber,
+                onOpenLocalEpub = onOpenLocalEpub,
+                onLinkLocalEpubToVolume = onLinkLocalEpubToVolume,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
             )
         }
@@ -776,7 +830,12 @@ fun LazyListScope.detailSeriesItems(
                         useProgressAsWatchedTruth = useProgressAsWatchedTruth,
                         currentTotalProgress = currentTotalProgress,
                         isMangaMode = isMangaMode,
-                        isLightNovelVolumeMode = isLightNovelVolumeMode
+                        isLightNovelVolumeMode = isLightNovelVolumeMode,
+                        localEpubByVolumeNumber = localEpubByVolumeNumber,
+                        onOpenLocalEpub = onOpenLocalEpub,
+                        onLinkLocalEpubToVolume = onLinkLocalEpubToVolume,
+                        horizontalJumpTick = seriesState.horizontalJumpTick,
+                        horizontalJumpTargetIdx = seriesState.horizontalJumpTargetIdx
                     )
                 }
             }
@@ -806,7 +865,10 @@ fun LazyListScope.detailSeriesItems(
                             onLongPress = { seriesState.activeActionSheetEpisode = episode },
                             meta = episodeMetaMap[episode.seasonNumber to episode.episodeNumber],
                             isMangaMode = isMangaMode,
-                            isLightNovelVolumeMode = isLightNovelVolumeMode
+                            isLightNovelVolumeMode = isLightNovelVolumeMode,
+                            matchedLocalEpub = if (isLightNovelVolumeMode) localEpubByVolumeNumber[episode.episodeNumber] else null,
+                            onOpenLocalEpub = onOpenLocalEpub,
+                            onLinkLocalEpubToVolume = if (isLightNovelVolumeMode) onLinkLocalEpubToVolume else null
                         )
                     }
                 }
@@ -834,7 +896,10 @@ fun LazyListScope.detailSeriesItems(
                             onLongPress = { seriesState.activeActionSheetEpisode = episode },
                             meta = episodeMetaMap[episode.seasonNumber to episode.episodeNumber],
                             isMangaMode = isMangaMode,
-                            isLightNovelVolumeMode = isLightNovelVolumeMode
+                            isLightNovelVolumeMode = isLightNovelVolumeMode,
+                            matchedLocalEpub = if (isLightNovelVolumeMode) localEpubByVolumeNumber[episode.episodeNumber] else null,
+                            onOpenLocalEpub = onOpenLocalEpub,
+                            onLinkLocalEpubToVolume = if (isLightNovelVolumeMode) onLinkLocalEpubToVolume else null
                         )
                     }
                 }
@@ -859,7 +924,10 @@ fun LazyListScope.detailSeriesItems(
                             onLongPress = { seriesState.activeActionSheetEpisode = episode },
                             meta = episodeMetaMap[episode.seasonNumber to episode.episodeNumber],
                             isMangaMode = isMangaMode,
-                            isLightNovelVolumeMode = isLightNovelVolumeMode
+                            isLightNovelVolumeMode = isLightNovelVolumeMode,
+                            matchedLocalEpub = if (isLightNovelVolumeMode) localEpubByVolumeNumber[episode.episodeNumber] else null,
+                            onOpenLocalEpub = onOpenLocalEpub,
+                            onLinkLocalEpubToVolume = if (isLightNovelVolumeMode) onLinkLocalEpubToVolume else null
                         )
                         if (idx < filteredSeasonEpisodes.lastIndex) {
                             androidx.compose.material3.HorizontalDivider(
@@ -913,6 +981,9 @@ fun DetailSeriesDialogs(
             (watchedEpisodes.isEmpty() && (currentTotalProgress ?: 0) > 0)
         )
     fun isEpWatched(ep: MediaEpisode): Boolean {
+        if (ep.isExtra) {
+            return (ep.seasonNumber to ep.episodeNumber) in watchedEpisodes
+        }
         return if (useProgressAsWatchedTruth) {
             ep.episodeNumber <= (currentTotalProgress ?: 0)
         } else {
@@ -1313,7 +1384,12 @@ private fun EpisodeHorizontalRow(
     useProgressAsWatchedTruth: Boolean = false,
     currentTotalProgress: Int? = null,
     isMangaMode: Boolean = false,
-    isLightNovelVolumeMode: Boolean = false
+    isLightNovelVolumeMode: Boolean = false,
+    localEpubByVolumeNumber: Map<Int, com.omnitrack.app.data.db.entity.LocalEpubFileEntity> = emptyMap(),
+    onOpenLocalEpub: ((com.omnitrack.app.data.db.entity.LocalEpubFileEntity) -> Unit)? = null,
+    onLinkLocalEpubToVolume: ((Int) -> Unit)? = null,
+    horizontalJumpTick: Int = 0,
+    horizontalJumpTargetIdx: Int = 0
 ) {
     val cardWidth = if (isLightNovelVolumeMode) {
         (146.dp * scale).coerceAtLeast(124.dp)
@@ -1365,6 +1441,13 @@ private fun EpisodeHorizontalRow(
         }
     }
 
+    LaunchedEffect(horizontalJumpTick) {
+        if (horizontalJumpTick > 0 && episodes.isNotEmpty()) {
+            val safeIdx = horizontalJumpTargetIdx.coerceIn(0, episodes.lastIndex)
+            listState.animateScrollToItem(safeIdx)
+        }
+    }
+
     LazyRow(
         state = listState,
         modifier = Modifier.fillMaxWidth(),
@@ -1372,7 +1455,9 @@ private fun EpisodeHorizontalRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         itemsIndexed(episodes, key = { idx, it -> "${it.seasonNumber}_${it.episodeNumber}_${it.id}_$idx" }) { _, episode ->
-            val isWatched = if (useProgressAsWatchedTruth) {
+            val isWatched = if (episode.isExtra) {
+                (episode.seasonNumber to episode.episodeNumber) in watchedEpisodes
+            } else if (useProgressAsWatchedTruth) {
                 episode.episodeNumber <= (currentTotalProgress ?: 0)
             } else {
                 (episode.seasonNumber to episode.episodeNumber) in watchedEpisodes
@@ -1397,9 +1482,58 @@ private fun EpisodeHorizontalRow(
                 },
                 meta = episodeMetaMap[episode.seasonNumber to episode.episodeNumber],
                 isMangaMode = isMangaMode,
-                isLightNovelVolumeMode = isLightNovelVolumeMode
+                isLightNovelVolumeMode = isLightNovelVolumeMode,
+                matchedLocalEpub = if (isLightNovelVolumeMode) localEpubByVolumeNumber[episode.episodeNumber] else null,
+                onOpenLocalEpub = onOpenLocalEpub,
+                onLinkLocalEpubToVolume = if (isLightNovelVolumeMode) onLinkLocalEpubToVolume else null
             )
         }
+    }
+}
+
+@Composable
+private fun VolumeOpenEpubBadge(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.74f))
+            .border(1.dp, AccentGold.copy(alpha = 0.72f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.MenuBook,
+            contentDescription = "Open EPUB",
+            tint = AccentGold,
+            modifier = Modifier.size(14.dp)
+        )
+    }
+}
+
+@Composable
+private fun VolumeLinkEpubBadge(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.56f))
+            .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.Link,
+            contentDescription = "Link EPUB",
+            tint = Color.White.copy(alpha = 0.78f),
+            modifier = Modifier.size(13.dp)
+        )
     }
 }
 
@@ -1413,6 +1547,9 @@ private fun LightNovelVolumePosterRow(
     onToggleWatched: (MediaEpisode) -> Unit,
     onOpenDetail: (MediaEpisode) -> Unit,
     onLongPress: (MediaEpisode) -> Unit,
+    localEpubByVolumeNumber: Map<Int, com.omnitrack.app.data.db.entity.LocalEpubFileEntity> = emptyMap(),
+    onOpenLocalEpub: ((com.omnitrack.app.data.db.entity.LocalEpubFileEntity) -> Unit)? = null,
+    onLinkLocalEpubToVolume: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -1477,7 +1614,22 @@ private fun LightNovelVolumePosterRow(
                                 )
                             )
                     )
-                    if (meta?.isBookmarked == true || !meta?.userNote.isNullOrBlank() || meta?.userRating != null) {
+                    val matchedEpub = localEpubByVolumeNumber[vol.episodeNumber]
+                    if (matchedEpub != null && onOpenLocalEpub != null) {
+                        VolumeOpenEpubBadge(
+                            onClick = { onOpenLocalEpub(matchedEpub) },
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(6.dp)
+                        )
+                    } else if (onLinkLocalEpubToVolume != null) {
+                        VolumeLinkEpubBadge(
+                            onClick = { onLinkLocalEpubToVolume(vol.episodeNumber) },
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(6.dp)
+                        )
+                    } else if (meta?.isBookmarked == true || !meta?.userNote.isNullOrBlank() || meta?.userRating != null) {
                         Row(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
@@ -1635,6 +1787,7 @@ private fun EpisodeThumbnailLayer(
             contentAlignment = Alignment.Center
         ) {
             val badgeTxt = when {
+                episode.isExtra -> episode.displayNumber ?: "Extra"
                 isLightNovelVolumeMode -> extractVolumeBadgeLabel(episode.title, episode.episodeNumber)
                 isMangaMode -> "Ch.${episode.episodeNumber}"
                 else -> formatEpisodeBadge(episode.seasonNumber, episode.episodeNumber)
@@ -1669,7 +1822,10 @@ private fun EpisodeHorizontalCard(
     onLongPress: () -> Unit,
     meta: EpisodeProgressEntity? = null,
     isMangaMode: Boolean = false,
-    isLightNovelVolumeMode: Boolean = false
+    isLightNovelVolumeMode: Boolean = false,
+    matchedLocalEpub: com.omnitrack.app.data.db.entity.LocalEpubFileEntity? = null,
+    onOpenLocalEpub: ((com.omnitrack.app.data.db.entity.LocalEpubFileEntity) -> Unit)? = null,
+    onLinkLocalEpubToVolume: ((Int) -> Unit)? = null
 ) {
     val cardShape = RoundedCornerShape(12.dp)
 
@@ -1708,13 +1864,23 @@ private fun EpisodeHorizontalCard(
         )
 
         // Always-Visible Watched Badge Circle on Top Right
-        NuvioAnimatedWatchedBadge(
-            isWatched = isWatched,
-            onClick = onToggleWatched,
+        Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 8.dp, end = 8.dp)
-        )
+                .padding(top = 8.dp, end = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (matchedLocalEpub != null && onOpenLocalEpub != null) {
+                VolumeOpenEpubBadge(onClick = { onOpenLocalEpub(matchedLocalEpub) })
+            } else if (isLightNovelVolumeMode && onLinkLocalEpubToVolume != null) {
+                VolumeLinkEpubBadge(onClick = { onLinkLocalEpubToVolume(episode.episodeNumber) })
+            }
+            NuvioAnimatedWatchedBadge(
+                isWatched = isWatched,
+                onClick = onToggleWatched
+            )
+        }
 
         // Bookmark / Note / Filler Top-Start Indicators
         if (episode.isFiller || episode.isRecap || meta?.isBookmarked == true || !meta?.userNote.isNullOrBlank()) {
@@ -1769,8 +1935,9 @@ private fun EpisodeHorizontalCard(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val formattedDate = remember(episode.airDate) { formatEpisodeAirDate(episode.airDate) }
-            val epBadge = remember(episode.seasonNumber, episode.episodeNumber) {
-                formatEpisodeBadge(episode.seasonNumber, episode.episodeNumber)
+            val epBadge = remember(episode.seasonNumber, episode.episodeNumber, episode.isExtra, episode.displayNumber) {
+                if (episode.isExtra) episode.displayNumber ?: "Extra"
+                else formatEpisodeBadge(episode.seasonNumber, episode.episodeNumber)
             }
             if ((!isMangaMode && !isLightNovelVolumeMode && epBadge.isNotBlank()) || !formattedDate.isNullOrBlank()) {
                 Row(
@@ -1883,9 +2050,13 @@ private fun EpisodeTextOnlyChecklistRow(
     onLongPress: () -> Unit,
     meta: EpisodeProgressEntity? = null,
     isMangaMode: Boolean = false,
-    isLightNovelVolumeMode: Boolean = false
+    isLightNovelVolumeMode: Boolean = false,
+    matchedLocalEpub: com.omnitrack.app.data.db.entity.LocalEpubFileEntity? = null,
+    onOpenLocalEpub: ((com.omnitrack.app.data.db.entity.LocalEpubFileEntity) -> Unit)? = null,
+    onLinkLocalEpubToVolume: ((Int) -> Unit)? = null
 ) {
     val numberPrefix = when {
+        episode.isExtra -> episode.displayNumber ?: "Extra"
         isLightNovelVolumeMode -> "Vol. ${episode.episodeNumber}"
         isMangaMode -> "Ch. ${episode.episodeNumber}"
         episode.seasonNumber > 0 -> "S${episode.seasonNumber} E${episode.episodeNumber}"
@@ -1966,6 +2137,11 @@ private fun EpisodeTextOnlyChecklistRow(
             }
         }
 
+        if (matchedLocalEpub != null && onOpenLocalEpub != null) {
+            VolumeOpenEpubBadge(onClick = { onOpenLocalEpub(matchedLocalEpub) })
+        } else if (isLightNovelVolumeMode && onLinkLocalEpubToVolume != null) {
+            VolumeLinkEpubBadge(onClick = { onLinkLocalEpubToVolume(episode.episodeNumber) })
+        }
         if (meta?.isBookmarked == true) {
             Icon(
                 imageVector = Icons.Default.Star,
@@ -1998,7 +2174,10 @@ private fun EpisodeListCardItem(
     onLongPress: () -> Unit,
     meta: EpisodeProgressEntity? = null,
     isMangaMode: Boolean = false,
-    isLightNovelVolumeMode: Boolean = false
+    isLightNovelVolumeMode: Boolean = false,
+    matchedLocalEpub: com.omnitrack.app.data.db.entity.LocalEpubFileEntity? = null,
+    onOpenLocalEpub: ((com.omnitrack.app.data.db.entity.LocalEpubFileEntity) -> Unit)? = null,
+    onLinkLocalEpubToVolume: ((Int) -> Unit)? = null
 ) {
     val cardShape = RoundedCornerShape(8.dp)
 
@@ -2039,8 +2218,9 @@ private fun EpisodeListCardItem(
                 )
 
                 // 1:1 Nuvio Episode Code Badge ("S1 E1") pinned at Top Start
-                val epBadge = remember(episode.seasonNumber, episode.episodeNumber) {
-                    formatEpisodeBadge(episode.seasonNumber, episode.episodeNumber)
+                val epBadge = remember(episode.seasonNumber, episode.episodeNumber, episode.isExtra, episode.displayNumber) {
+                    if (episode.isExtra) episode.displayNumber ?: "Extra"
+                    else formatEpisodeBadge(episode.seasonNumber, episode.episodeNumber)
                 }
                 if (!isMangaMode && !isLightNovelVolumeMode && epBadge.isNotBlank()) {
                     EpisodeCodeBadge(
@@ -2108,6 +2288,11 @@ private fun EpisodeListCardItem(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    if (matchedLocalEpub != null && onOpenLocalEpub != null) {
+                        VolumeOpenEpubBadge(onClick = { onOpenLocalEpub(matchedLocalEpub) })
+                    } else if (isLightNovelVolumeMode && onLinkLocalEpubToVolume != null) {
+                        VolumeLinkEpubBadge(onClick = { onLinkLocalEpubToVolume(episode.episodeNumber) })
+                    }
                     if (meta?.isBookmarked == true) {
                         Icon(
                             imageVector = Icons.Default.Star,
@@ -2209,7 +2394,10 @@ private fun EpisodeVerticalCardItem(
     onLongPress: () -> Unit,
     meta: EpisodeProgressEntity? = null,
     isMangaMode: Boolean = false,
-    isLightNovelVolumeMode: Boolean = false
+    isLightNovelVolumeMode: Boolean = false,
+    matchedLocalEpub: com.omnitrack.app.data.db.entity.LocalEpubFileEntity? = null,
+    onOpenLocalEpub: ((com.omnitrack.app.data.db.entity.LocalEpubFileEntity) -> Unit)? = null,
+    onLinkLocalEpubToVolume: ((Int) -> Unit)? = null
 ) {
     val cardShape = RoundedCornerShape(16.dp)
 
@@ -2247,14 +2435,24 @@ private fun EpisodeVerticalCardItem(
                 )
         )
 
-        // Always-Visible Top-Right Watched Circle
-        NuvioAnimatedWatchedBadge(
-            isWatched = isWatched,
-            onClick = onToggleWatched,
+        // Always-Visible Top-Right Watched Circle (+ Open EPUB badge when linked)
+        Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 8.dp, end = 8.dp)
-        )
+                .padding(top = 8.dp, end = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (matchedLocalEpub != null && onOpenLocalEpub != null) {
+                VolumeOpenEpubBadge(onClick = { onOpenLocalEpub(matchedLocalEpub) })
+            } else if (isLightNovelVolumeMode && onLinkLocalEpubToVolume != null) {
+                VolumeLinkEpubBadge(onClick = { onLinkLocalEpubToVolume(episode.episodeNumber) })
+            }
+            NuvioAnimatedWatchedBadge(
+                isWatched = isWatched,
+                onClick = onToggleWatched
+            )
+        }
 
         // Bookmark / Note / Filler Top-Start Indicators
         if (episode.isFiller || episode.isRecap || meta?.isBookmarked == true || !meta?.userNote.isNullOrBlank()) {
@@ -2309,8 +2507,9 @@ private fun EpisodeVerticalCardItem(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             val formattedDate = remember(episode.airDate) { formatEpisodeAirDate(episode.airDate) }
-            val epBadge = remember(episode.seasonNumber, episode.episodeNumber) {
-                formatEpisodeBadge(episode.seasonNumber, episode.episodeNumber)
+            val epBadge = remember(episode.seasonNumber, episode.episodeNumber, episode.isExtra, episode.displayNumber) {
+                if (episode.isExtra) episode.displayNumber ?: "Extra"
+                else formatEpisodeBadge(episode.seasonNumber, episode.episodeNumber)
             }
             if ((!isMangaMode && !isLightNovelVolumeMode && epBadge.isNotBlank()) || !formattedDate.isNullOrBlank()) {
                 Row(
@@ -2442,7 +2641,7 @@ private fun SeasonPosterScrollRow(
             val seasonEps = episodesBySeason[season.seasonNumber] ?: episodes.filter { it.seasonNumber == season.seasonNumber }
             val watchedCount = if (seasonEps.isNotEmpty()) {
                 if (useProgressAsWatchedTruth) {
-                    seasonEps.count { it.episodeNumber <= (currentTotalProgress ?: 0) }
+                    seasonEps.count { !it.isExtra && it.episodeNumber <= (currentTotalProgress ?: 0) }
                 } else {
                     seasonEps.count { (it.seasonNumber to it.episodeNumber) in watchedEpisodes }
                 }
@@ -2620,7 +2819,7 @@ private fun SeasonTextChipScrollRow(
             val seasonEps = episodesBySeason[season.seasonNumber] ?: episodes.filter { it.seasonNumber == season.seasonNumber }
             val watchedCount = if (seasonEps.isNotEmpty()) {
                 if (useProgressAsWatchedTruth) {
-                    seasonEps.count { it.episodeNumber <= (currentTotalProgress ?: 0) }
+                    seasonEps.count { !it.isExtra && it.episodeNumber <= (currentTotalProgress ?: 0) }
                 } else {
                     seasonEps.count { (it.seasonNumber to it.episodeNumber) in watchedEpisodes }
                 }

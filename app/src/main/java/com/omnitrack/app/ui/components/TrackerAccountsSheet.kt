@@ -53,7 +53,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -110,6 +116,7 @@ private enum class TrackerServiceId(
     COMICK("CM", "Comick", "Manga & Webtoon reading bridge", "ANIME & MANGA"),
     TRAKT("TR", "Trakt.tv", "Movies & Shows watched history & watchlist", "MOVIES & TV"),
     SIMKL("SK", "SIMKL", "Unified TV, Movies & Anime tracker", "MOVIES & TV"),
+    MDBLIST("MD", "MDBList", "Watched progress, watchlist & episode ratings", "MOVIES & TV"),
     TMDB("TM", "TMDb", "Movie & TV metadata & ratings API key", "MOVIES & TV"),
     STEAM("ST", "Steam", "PC games library & playtime", "GAMES & VISUAL NOVELS"),
     VNDB("VN", "VNDB", "Visual Novels tracking & votes", "GAMES & VISUAL NOVELS"),
@@ -129,9 +136,12 @@ fun TrackerAccountsSheet(
     val scope = rememberCoroutineScope()
 
     val tokens by tokenManager.tokens.collectAsState(initial = TrackerTokens())
+    val mdblistApiKey by app.preferenceManager.mdblistApiKey.collectAsState(initial = "")
+    val mdblistTrackerEnabled by app.preferenceManager.mdblistTrackerEnabled.collectAsState(initial = false)
     val customTraktClientId by app.preferenceManager.customTraktClientId.collectAsState(initial = "")
     val customTraktClientSecret by app.preferenceManager.customTraktClientSecret.collectAsState(initial = "")
     val customMalClientId by app.preferenceManager.customMalClientId.collectAsState(initial = "")
+    val customMdblistClientId by app.preferenceManager.customMdblistClientId.collectAsState(initial = "")
 
     var selectedService by remember { mutableStateOf<TrackerServiceId?>(null) }
     var isSyncingAll by remember { mutableStateOf(false) }
@@ -149,6 +159,11 @@ fun TrackerAccountsSheet(
     var traktDeviceInfo by remember { mutableStateOf<TrackerAccountVerifier.TraktDeviceCode?>(null) }
     var isPollingTrakt by remember { mutableStateOf(false) }
 
+    // MDBList Device Code State
+    var showMdblistDeviceDialog by remember { mutableStateOf(false) }
+    var mdblistDeviceInfo by remember { mutableStateOf<TrackerAccountVerifier.MdblistDeviceCode?>(null) }
+    var isPollingMdblist by remember { mutableStateOf(false) }
+
     // Verification username cache for connected services
     var verifiedNames by remember { mutableStateOf<Map<TrackerServiceId, VerificationState>>(emptyMap()) }
 
@@ -163,9 +178,9 @@ fun TrackerAccountsSheet(
         }
     }
 
-    LaunchedEffect(tokens) {
+    LaunchedEffect(tokens, mdblistApiKey, mdblistTrackerEnabled) {
         TrackerServiceId.entries.forEach { svc ->
-            if (isServiceConnected(svc, tokens)) {
+            if (isServiceConnected(svc, tokens, mdblistApiKey, mdblistTrackerEnabled)) {
                 val existing = verifiedNames[svc]
                 val needsTmdbReverify = svc == TrackerServiceId.TMDB &&
                     existing is VerificationState.Verified &&
@@ -266,11 +281,18 @@ fun TrackerAccountsSheet(
                 }
             }
         }
+        val listScrollState = rememberScrollState()
+        val detailScrollState = rememberScrollState()
+        LaunchedEffect(selectedService) {
+            if (selectedService != null) {
+                detailScrollState.scrollTo(0)
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 780.dp)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(if (selectedService == null) listScrollState else detailScrollState)
                 .padding(horizontal = 20.dp, vertical = 22.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -399,7 +421,7 @@ fun TrackerAccountsSheet(
                                 .border(1.dp, GlassBorder, RoundedCornerShape(16.dp))
                         ) {
                             services.forEachIndexed { index, svc ->
-                                val connected = isServiceConnected(svc, tokens)
+                                val connected = isServiceConnected(svc, tokens, mdblistApiKey, mdblistTrackerEnabled)
                                 val verState = verifiedNames[svc]
                                 val statusSubtitle = when {
                                     !connected -> "Not connected"
@@ -479,6 +501,8 @@ fun TrackerAccountsSheet(
                 TrackerAccountDetailView(
                     service = activeService,
                     tokens = tokens,
+                    mdblistApiKey = mdblistApiKey,
+                    mdblistTrackerEnabled = mdblistTrackerEnabled,
                     verificationState = verifiedNames[activeService] ?: VerificationState.Idle,
                     onBack = { selectedService = null },
                     onRefreshCheck = { refreshVerification(activeService, tokens) },
@@ -589,6 +613,44 @@ fun TrackerAccountsSheet(
                             }
                         }
                     },
+                    onMdblistOAuthSignIn = {
+                        scope.launch {
+                            val effectiveId = TrackerAccountVerifier.MDBLIST_CLIENT_ID.trim()
+                            if (effectiveId.isBlank()) {
+                                Toast.makeText(
+                                    context,
+                                    "MDBList account sign-in isn't configured in this build — use your Personal API Key below.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                return@launch
+                            }
+                            val verifier = TrackerAccountVerifier.generatePkceVerifier()
+                            val challenge = TrackerAccountVerifier.generatePkceS256Challenge(verifier)
+                            val state = TrackerAccountVerifier.generateOAuthState()
+                            val started = com.omnitrack.app.data.sync.MdblistLoopbackOAuth.startLoopbackAuth(
+                                appContext = context.applicationContext,
+                                clientId = effectiveId,
+                                codeVerifier = verifier,
+                                expectedState = state
+                            )
+                            if (!started) {
+                                Toast.makeText(
+                                    context,
+                                    "Could not start local sign-in listener. Please try again.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                return@launch
+                            }
+                            val encodedClient = java.net.URLEncoder.encode(effectiveId, "UTF-8")
+                            val encodedRedirect = java.net.URLEncoder.encode(
+                                com.omnitrack.app.data.sync.MdblistLoopbackOAuth.MDBLIST_LOOPBACK_REDIRECT_URI,
+                                "UTF-8"
+                            )
+                            val encodedScope = java.net.URLEncoder.encode("read write", "UTF-8")
+                            val url = "https://mdblist.com/oauth/authorize/?client_id=$encodedClient&redirect_uri=$encodedRedirect&response_type=code&scope=$encodedScope&code_challenge=$challenge&code_challenge_method=S256&state=$state"
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                    },
                     onSaveManualToken = { tokenInput ->
                         scope.launch {
                             val clean = tokenInput.trim()
@@ -602,6 +664,13 @@ fun TrackerAccountsSheet(
                                 TrackerServiceId.SIMKL -> tokenManager.saveSimklToken(clean)
                                 TrackerServiceId.BANGUMI -> tokenManager.saveBangumiToken(clean)
                                 TrackerServiceId.COMICK -> tokenManager.saveComickToken(clean)
+                                TrackerServiceId.MDBLIST -> {
+                                    val keyToSave = clean.ifBlank { mdblistApiKey.trim() }
+                                    if (keyToSave.isNotBlank()) {
+                                        app.preferenceManager.updateMdblistApiKey(keyToSave)
+                                        app.preferenceManager.setMdblistTrackerEnabled(true)
+                                    }
+                                }
                                 TrackerServiceId.STEAM -> {}
                             }
                             Toast.makeText(context, "${activeService.title} token saved", Toast.LENGTH_SHORT).show()
@@ -617,16 +686,29 @@ fun TrackerAccountsSheet(
                     },
                     onImportLibrary = {
                         com.omnitrack.app.util.AppLogger.i("TrackerSync", "ImportLibrary start: ${activeService.name}")
+                        val syncTaskId = "tracker_import_${activeService.name}"
+                        com.omnitrack.app.data.sync.GlobalSyncStatusManager.start(
+                            id = syncTaskId,
+                            label = "Syncing ${activeService.title}"
+                        )
                         try {
+                            val onStatusUpdate: (String) -> Unit = { msg ->
+                                com.omnitrack.app.data.sync.GlobalSyncStatusManager.update(
+                                    id = syncTaskId,
+                                    label = "Syncing ${activeService.title}",
+                                    detail = msg
+                                )
+                            }
                             val res = when (activeService) {
-                                TrackerServiceId.ANILIST -> syncEngine.importAniListLibrary {}
-                                TrackerServiceId.MAL -> syncEngine.importMalLibrary {}
-                                TrackerServiceId.TRAKT -> syncEngine.importTraktLibrary {}
-                                TrackerServiceId.SIMKL -> syncEngine.importSimklLibrary {}
-                                TrackerServiceId.BANGUMI -> syncEngine.importBangumiLibrary {}
-                                TrackerServiceId.VNDB -> syncEngine.importVndbLibrary {}
-                                TrackerServiceId.HARDCOVER -> syncEngine.importHardcoverLibraryDetailed {}
-                                TrackerServiceId.STEAM -> syncEngine.importSteamLibraryDetailed {}
+                                TrackerServiceId.ANILIST -> syncEngine.importAniListLibrary(onStatusUpdate)
+                                TrackerServiceId.MAL -> syncEngine.importMalLibrary(onStatusUpdate)
+                                TrackerServiceId.TRAKT -> syncEngine.importTraktLibrary(onStatusUpdate)
+                                TrackerServiceId.SIMKL -> syncEngine.importSimklLibrary(onStatusUpdate)
+                                TrackerServiceId.BANGUMI -> syncEngine.importBangumiLibrary(onStatusUpdate)
+                                TrackerServiceId.VNDB -> syncEngine.importVndbLibrary(onStatusUpdate)
+                                TrackerServiceId.HARDCOVER -> syncEngine.importHardcoverLibraryDetailed(onStatusUpdate)
+                                TrackerServiceId.STEAM -> syncEngine.importSteamLibraryDetailed(onStatusUpdate)
+                                TrackerServiceId.MDBLIST -> syncEngine.importMdblistLibrary(onStatusUpdate)
                                 TrackerServiceId.COMICK, TrackerServiceId.TMDB -> null
                             }
                             com.omnitrack.app.util.AppLogger.i("TrackerSync", "ImportLibrary finish: ${activeService.name} result=$res")
@@ -636,9 +718,16 @@ fun TrackerAccountsSheet(
                         } catch (e: Exception) {
                             com.omnitrack.app.util.AppLogger.e("TrackerSync", "ImportLibrary error: ${activeService.name}: ${e.message}", e)
                             throw e
+                        } finally {
+                            com.omnitrack.app.data.sync.GlobalSyncStatusManager.finish(syncTaskId)
                         }
                     },
                     onSyncNow = {
+                        val syncTaskId = "tracker_push_${activeService.name}"
+                        com.omnitrack.app.data.sync.GlobalSyncStatusManager.start(
+                            id = syncTaskId,
+                            label = "Syncing ${activeService.title}"
+                        )
                         try {
                             val verify = TrackerAccountVerifier.verifyWithAutoRefresh(
                                 serviceKey = activeService.name,
@@ -671,11 +760,18 @@ fun TrackerAccountsSheet(
                             com.omnitrack.app.util.AppLogger.e("TrackerSync", "SyncNow ${activeService.name} error: ${e.message}", e)
                             Toast.makeText(context, err, Toast.LENGTH_LONG).show()
                             err
+                        } finally {
+                            com.omnitrack.app.data.sync.GlobalSyncStatusManager.finish(syncTaskId)
                         }
                     },
                     onDisconnect = {
                         scope.launch {
-                            tokenManager.clearTrackerToken(activeService.name)
+                            if (activeService == TrackerServiceId.MDBLIST) {
+                                tokenManager.saveMdblistTokens(null, null)
+                                app.preferenceManager.setMdblistTrackerEnabled(false)
+                            } else {
+                                tokenManager.clearTrackerToken(activeService.name)
+                            }
                             Toast.makeText(context, "${activeService.title} disconnected", Toast.LENGTH_SHORT).show()
                         }
                     },
@@ -779,6 +875,86 @@ fun TrackerAccountsSheet(
         )
     }
 
+    // MDBList Device Code Dialog
+    if (showMdblistDeviceDialog && mdblistDeviceInfo != null) {
+        val info = mdblistDeviceInfo!!
+        val resumeChannel = remember(info) { Channel<Unit>(Channel.CONFLATED) }
+        val lifecycleOwner = context as? LifecycleOwner
+        DisposableEffect(lifecycleOwner, info) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    resumeChannel.trySend(Unit)
+                }
+            }
+            lifecycleOwner?.lifecycle?.addObserver(observer)
+            onDispose {
+                lifecycleOwner?.lifecycle?.removeObserver(observer)
+            }
+        }
+        LaunchedEffect(info) {
+            isPollingMdblist = true
+            var intervalSec = info.intervalSeconds.coerceAtLeast(3)
+            while (isPollingMdblist) {
+                withTimeoutOrNull(intervalSec * 1000L) {
+                    resumeChannel.receive()
+                }
+                if (!isPollingMdblist) break
+                when (val result = TrackerAccountVerifier.pollMdblistDeviceToken(
+                    deviceCode = info.deviceCode,
+                    customClientId = info.clientId
+                )) {
+                    is TrackerAccountVerifier.MdblistDevicePollResult.Authorized -> {
+                        tokenManager.saveMdblistTokens(result.tokens.accessToken, result.tokens.refreshToken)
+                        app.preferenceManager.setMdblistTrackerEnabled(true)
+                        Toast.makeText(context, "MDBList account connected", Toast.LENGTH_LONG).show()
+                        isPollingMdblist = false
+                        showMdblistDeviceDialog = false
+                        break
+                    }
+                    TrackerAccountVerifier.MdblistDevicePollResult.Pending -> Unit
+                    TrackerAccountVerifier.MdblistDevicePollResult.SlowDown -> {
+                        intervalSec = (intervalSec + 5).coerceAtMost(30)
+                    }
+                    TrackerAccountVerifier.MdblistDevicePollResult.Denied -> {
+                        Toast.makeText(context, "MDBList sign-in was declined", Toast.LENGTH_LONG).show()
+                        isPollingMdblist = false
+                        showMdblistDeviceDialog = false
+                        break
+                    }
+                    TrackerAccountVerifier.MdblistDevicePollResult.Expired -> {
+                        Toast.makeText(context, "MDBList sign-in code expired — please try again", Toast.LENGTH_LONG).show()
+                        isPollingMdblist = false
+                        showMdblistDeviceDialog = false
+                        break
+                    }
+                    is TrackerAccountVerifier.MdblistDevicePollResult.Error -> {
+                        Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                        isPollingMdblist = false
+                        showMdblistDeviceDialog = false
+                        break
+                    }
+                }
+            }
+        }
+
+        PinAuthorizeDialog(
+            title = "Sign in to MDBList",
+            instruction = "Approve this code in your MDBList account:",
+            codeText = info.userCode,
+            verifyUrl = info.verificationUriComplete,
+            onCopy = {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("MDBList Code", info.userCode))
+                Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
+            },
+            onOpenUrl = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.verificationUriComplete))) },
+            onDismiss = {
+                isPollingMdblist = false
+                showMdblistDeviceDialog = false
+            }
+        )
+    }
+
     if (showApiKeyConfigSheet) {
         ApiKeyConfigSheet(
             preferenceManager = app.preferenceManager,
@@ -793,13 +969,19 @@ fun TrackerAccountsSheet(
     }
 }
 
-private fun isServiceConnected(service: TrackerServiceId, tokens: TrackerTokens): Boolean = when (service) {
+private fun isServiceConnected(
+    service: TrackerServiceId,
+    tokens: TrackerTokens,
+    mdblistApiKey: String = "",
+    mdblistTrackerEnabled: Boolean = false
+): Boolean = when (service) {
     TrackerServiceId.ANILIST -> !tokens.anilistToken.isNullOrBlank()
     TrackerServiceId.MAL -> !tokens.malToken.isNullOrBlank()
     TrackerServiceId.BANGUMI -> !tokens.bangumiToken.isNullOrBlank()
     TrackerServiceId.COMICK -> !tokens.comickToken.isNullOrBlank()
     TrackerServiceId.TRAKT -> !tokens.traktToken.isNullOrBlank()
     TrackerServiceId.SIMKL -> !tokens.simklToken.isNullOrBlank()
+    TrackerServiceId.MDBLIST -> !tokens.mdblistToken.isNullOrBlank() || (mdblistTrackerEnabled && mdblistApiKey.isNotBlank())
     TrackerServiceId.TMDB -> !tokens.tmdbToken.isNullOrBlank()
     TrackerServiceId.STEAM -> !tokens.steamApiKey.isNullOrBlank() && !tokens.steamId64.isNullOrBlank()
     TrackerServiceId.VNDB -> !tokens.vndbToken.isNullOrBlank()
@@ -872,11 +1054,14 @@ private fun TrackerGroupedRow(
 private fun TrackerAccountDetailView(
     service: TrackerServiceId,
     tokens: TrackerTokens,
+    mdblistApiKey: String = "",
+    mdblistTrackerEnabled: Boolean = false,
     verificationState: VerificationState,
     onBack: () -> Unit,
     onRefreshCheck: () -> Unit,
     onLaunchOAuth: () -> Unit,
     onTraktDeviceCode: () -> Unit,
+    onMdblistOAuthSignIn: () -> Unit = {},
     onSaveManualToken: (String) -> Unit,
     onSaveSteam: (String, String) -> Unit,
     onImportLibrary: suspend () -> TrackerImportResult?,
@@ -886,14 +1071,16 @@ private fun TrackerAccountDetailView(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val connected = isServiceConnected(service, tokens)
+    val connected = isServiceConnected(service, tokens, mdblistApiKey, mdblistTrackerEnabled)
 
     var isImporting by remember(service) { mutableStateOf(false) }
     var lastImportResult by remember(service) { mutableStateOf<TrackerImportResult?>(null) }
     var isSyncingNow by remember(service) { mutableStateOf(false) }
     var lastSyncMessage by remember(service) { mutableStateOf<String?>(null) }
 
-    var manualTokenInput by remember(service) { mutableStateOf("") }
+    var manualTokenInput by remember(service, mdblistApiKey) {
+        mutableStateOf(if (service == TrackerServiceId.MDBLIST) mdblistApiKey else "")
+    }
     var showTokenText by remember { mutableStateOf(false) }
 
     var steamKeyInput by remember(service, tokens.steamApiKey) { mutableStateOf(tokens.steamApiKey.orEmpty()) }
@@ -1274,14 +1461,30 @@ private fun TrackerAccountDetailView(
                 val tokenUrl = when (service) {
                     TrackerServiceId.VNDB -> "https://vndb.org/u/tokens"
                     TrackerServiceId.TMDB -> "https://www.themoviedb.org/settings/api"
+                    TrackerServiceId.MDBLIST -> "https://mdblist.com/preferences/"
                     TrackerServiceId.HARDCOVER -> "https://hardcover.app/account/api"
                     else -> ""
                 }
+                if (service == TrackerServiceId.MDBLIST) {
+                    Button(
+                        onClick = { onMdblistOAuthSignIn() },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = AmoledBlack),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Sign in with MDBList Account", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        text = "Connect directly with your MDBList account, or paste a personal API key below.",
+                        fontSize = 11.5.sp,
+                        color = TextSecondary
+                    )
+                }
                 DetailTextInputRow(
-                    label = "${service.title} Personal Token",
+                    label = if (service == TrackerServiceId.MDBLIST) "Personal API Key (Optional)" else "${service.title} Personal Token",
                     value = manualTokenInput,
                     onValueChange = { manualTokenInput = it },
-                    placeholder = "Paste personal API token",
+                    placeholder = if (service == TrackerServiceId.MDBLIST) "Paste MDBList API key" else "Paste personal API token",
                     isMasked = !showTokenText,
                     onToggleMask = { showTokenText = !showTokenText }
                 )
@@ -1296,7 +1499,11 @@ private fun TrackerAccountDetailView(
                             border = BorderStroke(1.dp, GlassBorder),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Create Token", color = TextPrimary, fontSize = 12.sp)
+                            Text(
+                                text = if (service == TrackerServiceId.MDBLIST) "Get API Key" else "Create Token",
+                                color = TextPrimary,
+                                fontSize = 12.sp
+                            )
                         }
                     }
                     Button(

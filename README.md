@@ -5,18 +5,20 @@
 ## Features
 
 - **10 Media Verticals in One App**: Anime, Manga, Comics, Light & Web Novels, Fanfiction, Books, TV Shows, Movies, Games, and Visual Novels — hide or reorder any category globally to fit your library.
-- **Universal Multi-Tracker Sync**: Enter status, progress, 0.1-precision ratings, dates, and notes once in Universal Mode and sync in parallel across **AniList**, **MyAnimeList**, **Bangumi**, **Comick**, **Trakt.tv**, **SIMKL**, **TMDb**, **Steam**, **VNDB**, and **Hardcover** (with edition-aware page syncing), plus CSV/XML imports (Goodreads, StoryGraph, Letterboxd, MAL XML).
-- **Multi-Group Folders & In-Group Controls**: Organize franchises, sagas, and series across all 10 media types inside visual stacked folder cards, place the same title into multiple groups, customize global default or per-group layouts (Grid/List, columns, badges), filter & sort inside any group, multi-select for batch actions, and reorder entries cleanly.
+- **Universal Multi-Tracker Sync**: Enter status, progress, 0.1-precision ratings (plus per-episode and per-season ratings), dates, and notes once in Universal Mode and sync in parallel across **AniList**, **MyAnimeList**, **Bangumi**, **Comick**, **Trakt.tv**, **SIMKL**, **MDBList**, **TMDb**, **Steam**, **VNDB**, and **Hardcover** (with edition-aware page syncing), plus CSV/XML imports (Goodreads, StoryGraph, Letterboxd, MAL XML).
+- **Catalog & Metadata Addons**: Install Stremio-compatible catalog addons (such as AIOMetadata or BingeCat) with browser Configure, Copy Manifest, priority drag-to-reorder, and per-shelf toggles & reordering across **Home** and **Discover**.
+- **Local EPUB Library & External Apps *(Beta — Use at Your Own Risk)***: Scan local EPUB folders with lossless/generated covers, link volumes to Light Novels, launch directly into **Nuvio**, **Chimanew**, and **Moon+ Reader Pro**, and sync Chimanew progress/sources plus Moon+ reading progress, shelves, and groups.
+- **Multi-Group Folders & In-Group Controls**: Organize franchises, sagas, and series across all 10 media types inside visual stacked, split, bento, or list folder cards (including generated covers), place the same title into multiple groups, customize global default or per-group layouts, filter & sort inside any group, multi-select for batch actions, and reorder entries cleanly.
 - **Season Ratings, Combine Editions & Custom Order**: Rate individual seasons with a 0.1-precision slider and personal notes, link Manga, Anime, Light Novel, Book, or Game adaptations together in a dedicated 2-tab linking sheet, rename edition labels, and drag to customize edition order.
 - **Curated Discover & Gemini 4 AI Search**: Daily Critics' Pick, Browse by Streaming Service with official logos, Top 10 Today numbered rails, Taste-Matched suggestions (`Because You Liked`), curated spotlight lists, a swipe-card Discovery Queue, and descriptive AI search powered by **Gemini 4** (`gemini-4-hydrogen` default).
 - **Where to Watch, Awards & Author Profiles**: Regional streaming service logos (Netflix, Crunchyroll, Disney+, Prime, Apple TV+, Max & more) with automatic country detection + searchable country selector, Wikidata & OMDb Awards & Honors, and tappable author/creator profiles.
 - **Visual Novels**: Character routes & endings with custom route photos (pinch-to-zoom & drag reframing), spoiler masking, playtime tracking, and VNDB metadata.
 - **Games**: Playtime steppers, completion tiers, platform tags, DLC/sub-entries, and Steam/IGDB metadata.
-- **Fanfiction & Web Novels**: Chapter checklists, update checks, cross-site mirror linking, and in-app WebView reading across **AO3**, **FanFiction.net**, **SpaceBattles**, **Sufficient Velocity**, **Questionable Questing**, and **Wattpad**.
+- **Fanfiction & Web Novels**: Chapter checklists, update checks, cross-site mirror linking, and in-app WebView reading across **AO3**, **FanFiction.net**, **Asianfanfics**, **SpaceBattles**, **Sufficient Velocity**, **Questionable Questing**, and **Wattpad**.
 - **Books & Comics**: Format/publisher filters, reading quotes, edition page matching, and issue/volume tracking.
-- **Up Next Calendar & Discord / Telegram Alerts**: Instant cached 14-day schedule + interactive Month calendar grid, plus background Discord webhook & Telegram bot release pings every 6 hours.
+- **Up Next Calendar & Discord / Telegram Alerts**: Fullscreen release calendar with optional Dropped/On-Hold filtering, instant cached 14-day schedule + interactive Month calendar grid, plus background Discord webhook & Telegram bot release pings every 6 hours.
 - **Custom Artwork & Framing**: Multi-source lossless cover & banner waterfall with persistent hero logo caching, interactive pinch-to-zoom banner reframing, and separate Cover & Banner priorities per medium.
-- **Guided Setup, Backups, Library Repair & In-App Updates**: First-run setup guide with quick Restore shortcut, one-file `.omnibk` backup/restore (with optional password protection), Library Health Check & Safe Repair, and automatic GitHub Releases update checks with SHA-256 verification.
+- **Guided Setup, Backups, Library Repair & In-App Updates**: First-run setup guide with quick Restore shortcut, full `.omnibk` backup/restore (with optional password protection), Library Health Check & Safe Repair, and automatic GitHub Releases update checks with SHA-256 verification.
 
 ## Installation
 
@@ -34,6 +36,7 @@
 
 - **Local-First & Zero Telemetry**: OmniTrack contains no analytics SDKs, ads, or crash trackers. See [PRIVACY.md](PRIVACY.md) for full details.
 - **Personal API Keys**: Optional keys for metadata or AI providers (such as TMDb, OMDb, MDBList, IGDB, KLIPY, Comic Vine, and Google Gemini) stay on your device and are only sent to the providers you enable.
+- **Beta Integrations**: Experimental integrations (Moon+ Reader Pro sync, External Readers / Local EPUB library, Nuvio quick-launch, and Chimanew bridge) are provided on a best-effort basis and should be used at your own risk.
 - **Hosts No Media**: OmniTrack is a personal library tracker and discovery client only — it does not host, stream, upload, or distribute copyrighted media files.
 - **TMDB Notice**: This product uses the TMDB API but is not endorsed or certified by TMDB.
 

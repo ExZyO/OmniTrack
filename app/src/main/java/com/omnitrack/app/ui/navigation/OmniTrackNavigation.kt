@@ -34,10 +34,15 @@ import com.omnitrack.app.ui.screens.home.HomeScreen
 import com.omnitrack.app.ui.screens.home.HomeViewModel
 import com.omnitrack.app.ui.screens.home.LibraryGroupDetailScreen
 import com.omnitrack.app.ui.screens.home.views.DiscoverView
+import com.omnitrack.app.ui.screens.home.views.ReleaseCalendarScreen
 import com.omnitrack.app.ui.screens.onboarding.OnboardingScreen
 import com.omnitrack.app.ui.screens.settings.AboutLicensesScreen
 import com.omnitrack.app.ui.screens.settings.ArtworkPriorityScreen
+import com.omnitrack.app.ui.screens.settings.CatalogAddonsScreen
+import com.omnitrack.app.ui.screens.settings.ExternalAppsSettingsScreen
+import com.omnitrack.app.ui.screens.settings.ChimanewBridgeSettingsScreen
 import com.omnitrack.app.ui.screens.settings.DetailsPageLayoutScreen
+import com.omnitrack.app.ui.screens.settings.LocalBooksSettingsScreen
 import com.omnitrack.app.ui.screens.settings.ManageCategoriesScreen
 import com.omnitrack.app.ui.screens.settings.VisualPresentationScreen
 import kotlinx.coroutines.flow.first
@@ -48,11 +53,16 @@ object Routes {
     const val HOME = "home"
     const val DETAIL = "detail/{mediaId}"
     const val GROUP_DETAIL = "group_detail/{groupId}"
+    const val CALENDAR = "calendar"
     const val DISCOVER_SEARCH = "discover_search?query={query}"
     const val ARTWORK_PRIORITY = "settings/artwork_priority"
     const val VISUAL_PRESENTATION = "settings/visual_presentation"
     const val DETAILS_PAGE_LAYOUT = "settings/details_page_layout"
     const val MANAGE_CATEGORIES = "settings/manage_categories"
+    const val EXTERNAL_APPS_SETTINGS = "settings/external_apps"
+    const val LOCAL_BOOKS_SETTINGS = "settings/local_books"
+    const val CHIMANEW_BRIDGE = "settings/chimanew_bridge"
+    const val CATALOG_ADDONS = "settings/catalog_addons"
     const val ONBOARDING = "onboarding"
     const val ABOUT_LICENSES = "about_licenses"
 
@@ -117,6 +127,9 @@ fun OmniTrackNavigation(
                 onOpenGroupDetail = { groupId ->
                     navigateDebounced(Routes.groupDetail(groupId))
                 },
+                onOpenCalendar = {
+                    navigateDebounced(Routes.CALENDAR)
+                },
                 onNavigateToArtworkPriority = {
                     navigateDebounced(Routes.ARTWORK_PRIORITY)
                 },
@@ -128,6 +141,18 @@ fun OmniTrackNavigation(
                 },
                 onNavigateToManageCategories = {
                     navigateDebounced(Routes.MANAGE_CATEGORIES)
+                },
+                onNavigateToExternalApps = {
+                    navigateDebounced(Routes.EXTERNAL_APPS_SETTINGS)
+                },
+                onNavigateToLocalBooks = {
+                    navigateDebounced(Routes.LOCAL_BOOKS_SETTINGS)
+                },
+                onNavigateToChimanewBridge = {
+                    navigateDebounced(Routes.CHIMANEW_BRIDGE)
+                },
+                onNavigateToCatalogAddons = {
+                    navigateDebounced(Routes.CATALOG_ADDONS)
                 },
                 onOpenOnboarding = {
                     navigateDebounced(Routes.ONBOARDING)
@@ -237,6 +262,132 @@ fun OmniTrackNavigation(
         }
 
         composable(
+            route = Routes.CALENDAR,
+            enterTransition = {
+                fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                slideIntoContainer(
+                    AnimatedContentTransitionScope.SlideDirection.Start,
+                    tween(220, easing = FastOutSlowInEasing),
+                    initialOffset = { it / 3 }
+                )
+            },
+            popExitTransition = {
+                fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                slideOutOfContainer(
+                    AnimatedContentTransitionScope.SlideDirection.End,
+                    tween(200, easing = FastOutSlowInEasing),
+                    targetOffset = { it / 3 }
+                )
+            }
+        ) {
+            val context = LocalContext.current
+            val coverCache = remember { (context.applicationContext as OmniTrackApplication).coverCache }
+            val diskCache = remember { coil3.SingletonImageLoader.get(context).diskCache }
+            val calendarHomeViewModel: HomeViewModel = viewModel(
+                factory = HomeViewModel.factory(repository, coverCache, diskCache)
+            )
+            val uiState by calendarHomeViewModel.uiState.collectAsState()
+            val releases by calendarHomeViewModel.calendarReleases.collectAsState()
+            val isLoading by calendarHomeViewModel.isLoadingCalendar.collectAsState()
+            val excludedIds = remember(uiState.allMediaSummaries) {
+                uiState.allMediaSummaries
+                    .filter {
+                        it.status == com.omnitrack.app.data.model.TrackingStatus.DROPPED ||
+                            it.status == com.omnitrack.app.data.model.TrackingStatus.ON_HOLD
+                    }
+                    .map { it.id }
+                    .toSet()
+            }
+
+            val prefManager = remember { (context.applicationContext as OmniTrackApplication).preferenceManager }
+            val hideDroppedAndOnHold by prefManager.calendarHideDroppedAndOnHold.collectAsState(initial = false)
+            val calendarScope = rememberCoroutineScope()
+
+            LaunchedEffect(Unit) {
+                calendarHomeViewModel.loadReleaseCalendar()
+            }
+
+            ReleaseCalendarScreen(
+                releases = releases,
+                excludedLibraryIds = excludedIds,
+                hideDroppedAndOnHold = hideDroppedAndOnHold,
+                onToggleHideDroppedAndOnHold = { hide ->
+                    calendarScope.launch { prefManager.setCalendarHideDroppedAndOnHold(hide) }
+                },
+                isLoading = isLoading,
+                onBack = { navController.popBackStack() },
+                onRefresh = { calendarHomeViewModel.loadReleaseCalendar(force = true) },
+                onLoadMonthWindow = { calendarHomeViewModel.loadReleaseCalendar(force = false, daysAhead = 35) },
+                onOpenLocalMedia = { localId ->
+                    navigateDebounced(Routes.detail(localId))
+                },
+                onPreviewRelease = { rel ->
+                    com.omnitrack.app.ui.screens.detail.EphemeralPreviewHolder.previewItem =
+                        com.omnitrack.app.data.search.SearchResultItem(
+                            title = rel.title,
+                            coverUrl = rel.coverUrl,
+                            mediaType = rel.mediaType,
+                            sourceProvider = when (rel.mediaType) {
+                                com.omnitrack.app.data.model.MediaType.COMIC -> "Metron"
+                                com.omnitrack.app.data.model.MediaType.SHOW -> "TVMaze"
+                                com.omnitrack.app.data.model.MediaType.MOVIE -> "TMDb"
+                                com.omnitrack.app.data.model.MediaType.MANGA -> "MangaDex"
+                                com.omnitrack.app.data.model.MediaType.NOVEL -> "AniList"
+                                com.omnitrack.app.data.model.MediaType.BOOK -> "Goodreads"
+                                com.omnitrack.app.data.model.MediaType.GAME -> "Steam"
+                                com.omnitrack.app.data.model.MediaType.VISUAL_NOVEL -> "VNDB"
+                                com.omnitrack.app.data.model.MediaType.FANFICTION -> "AO3"
+                                else -> "AniList"
+                            },
+                            anilistId = rel.anilistId,
+                            malId = rel.malId,
+                            tmdbId = rel.tmdbId,
+                            imdbId = rel.imdbId,
+                            vndbId = rel.vndbId,
+                            steamAppId = rel.steamAppId,
+                            igdbId = rel.igdbId,
+                            hardcoverId = rel.hardcoverId,
+                            mangadexId = rel.mangadexId,
+                            metronId = rel.metronId,
+                            comicPublisher = if (rel.mediaType == com.omnitrack.app.data.model.MediaType.COMIC) rel.formatLabel else null
+                        ).toMediaItemEntity()
+                    navigateDebounced(Routes.detail(-1L))
+                },
+                onAddRelease = { rel ->
+                    val draft = com.omnitrack.app.data.search.SearchResultItem(
+                        title = rel.title,
+                        coverUrl = rel.coverUrl,
+                        mediaType = rel.mediaType,
+                        sourceProvider = when (rel.mediaType) {
+                            com.omnitrack.app.data.model.MediaType.COMIC -> "Metron"
+                            com.omnitrack.app.data.model.MediaType.SHOW -> "TVMaze"
+                            com.omnitrack.app.data.model.MediaType.MOVIE -> "TMDb"
+                            com.omnitrack.app.data.model.MediaType.MANGA -> "MangaDex"
+                            com.omnitrack.app.data.model.MediaType.NOVEL -> "AniList"
+                            com.omnitrack.app.data.model.MediaType.BOOK -> "Goodreads"
+                            com.omnitrack.app.data.model.MediaType.GAME -> "Steam"
+                            com.omnitrack.app.data.model.MediaType.VISUAL_NOVEL -> "VNDB"
+                            com.omnitrack.app.data.model.MediaType.FANFICTION -> "AO3"
+                            else -> "AniList"
+                        },
+                        anilistId = rel.anilistId,
+                        malId = rel.malId,
+                        tmdbId = rel.tmdbId,
+                        imdbId = rel.imdbId,
+                        vndbId = rel.vndbId,
+                        steamAppId = rel.steamAppId,
+                        igdbId = rel.igdbId,
+                        hardcoverId = rel.hardcoverId,
+                        mangadexId = rel.mangadexId,
+                        metronId = rel.metronId,
+                        comicPublisher = if (rel.mediaType == com.omnitrack.app.data.model.MediaType.COMIC) rel.formatLabel else null
+                    )
+                    calendarHomeViewModel.addMediaFromSearch(draft)
+                }
+            )
+        }
+
+        composable(
             route = Routes.DISCOVER_SEARCH,
             arguments = listOf(
                 navArgument("query") {
@@ -284,6 +435,105 @@ fun OmniTrackNavigation(
                 },
                 modifier = Modifier.statusBarsPadding(),
                 homeViewModel = null
+            )
+        }
+
+        composable(
+            route = Routes.LOCAL_BOOKS_SETTINGS,
+            enterTransition = {
+                fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                slideIntoContainer(
+                    AnimatedContentTransitionScope.SlideDirection.Start,
+                    tween(220, easing = FastOutSlowInEasing),
+                    initialOffset = { it / 3 }
+                )
+            },
+            popExitTransition = {
+                fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                slideOutOfContainer(
+                    AnimatedContentTransitionScope.SlideDirection.End,
+                    tween(200, easing = FastOutSlowInEasing),
+                    targetOffset = { it / 3 }
+                )
+            }
+        ) {
+            LocalBooksSettingsScreen(
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = Routes.CHIMANEW_BRIDGE,
+            enterTransition = {
+                fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                slideIntoContainer(
+                    AnimatedContentTransitionScope.SlideDirection.Start,
+                    tween(220, easing = FastOutSlowInEasing),
+                    initialOffset = { it / 3 }
+                )
+            },
+            popExitTransition = {
+                fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                slideOutOfContainer(
+                    AnimatedContentTransitionScope.SlideDirection.End,
+                    tween(200, easing = FastOutSlowInEasing),
+                    targetOffset = { it / 3 }
+                )
+            }
+        ) {
+            ChimanewBridgeSettingsScreen(
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = Routes.EXTERNAL_APPS_SETTINGS,
+            enterTransition = {
+                fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                slideIntoContainer(
+                    AnimatedContentTransitionScope.SlideDirection.Start,
+                    tween(220, easing = FastOutSlowInEasing),
+                    initialOffset = { it / 3 }
+                )
+            },
+            popExitTransition = {
+                fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                slideOutOfContainer(
+                    AnimatedContentTransitionScope.SlideDirection.End,
+                    tween(200, easing = FastOutSlowInEasing),
+                    targetOffset = { it / 3 }
+                )
+            }
+        ) {
+            ExternalAppsSettingsScreen(
+                onBack = { navController.popBackStack() },
+                onNavigateToLocalBooks = { navigateDebounced(Routes.LOCAL_BOOKS_SETTINGS) },
+                onNavigateToChimanewBridge = { navigateDebounced(Routes.CHIMANEW_BRIDGE) },
+                onNavigateToCatalogAddons = { navigateDebounced(Routes.CATALOG_ADDONS) }
+            )
+        }
+
+        composable(
+            route = Routes.CATALOG_ADDONS,
+            enterTransition = {
+                fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                slideIntoContainer(
+                    AnimatedContentTransitionScope.SlideDirection.Start,
+                    tween(220, easing = FastOutSlowInEasing),
+                    initialOffset = { it / 3 }
+                )
+            },
+            popExitTransition = {
+                fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                slideOutOfContainer(
+                    AnimatedContentTransitionScope.SlideDirection.End,
+                    tween(200, easing = FastOutSlowInEasing),
+                    targetOffset = { it / 3 }
+                )
+            }
+        ) {
+            CatalogAddonsScreen(
+                onBack = { navController.popBackStack() }
             )
         }
 

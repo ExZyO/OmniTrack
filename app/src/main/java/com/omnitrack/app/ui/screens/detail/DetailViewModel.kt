@@ -3,6 +3,7 @@ package com.omnitrack.app.ui.screens.detail
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.withTimeoutOrNull
 import com.omnitrack.app.data.artwork.ArtworkModelResolver
 import com.omnitrack.app.data.db.dto.MediaCardSummary
 import com.omnitrack.app.data.db.entity.BookEntryEntity
@@ -95,6 +96,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -840,7 +842,7 @@ class DetailViewModel(
     private fun onLibraryItemReady(item: MediaItemEntity) {
         if (item.id <= 0L || _previewItem.value != null || _mediaId.value != item.id) return
         latestRoomItemCache[item.id] = item
-        val auxKey = "${item.id}_${item.anilistId}_${item.tmdbId}_${item.title}"
+        val auxKey = "${item.id}_${item.mediaType}_${item.anilistId}_${item.malId}_${item.tmdbId}_${item.hardcoverId}_${item.openLibraryId}_${item.totalProgress}_${item.title}"
         if (loadedAuxKeys.add(auxKey)) {
             val isSameLibraryItem = item.id == lastLoadedLibraryId || skipTransitionArmForId == item.id
             if (!isSameLibraryItem) {
@@ -868,7 +870,12 @@ class DetailViewModel(
         enrichedKeys.add(cacheKey)
 
         val pref = com.omnitrack.app.data.preferences.PreferenceManager.cachedPreferredTitleLanguage
+        val isShowOrMovie = item.mediaType == MediaType.SHOW || item.mediaType == MediaType.MOVIE
+        val hasUpgradeableTmdbLogo = isShowOrMovie &&
+            pref != com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE &&
+            item.clearartUrl?.contains("image.tmdb.org", ignoreCase = true) == true
         val itemHasAllowedClearart = !item.clearartUrl.isNullOrBlank() &&
+            !hasUpgradeableTmdbLogo &&
             (!item.clearartUrl.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE)
         if (itemHasAllowedClearart && item.clearartUrl != null) {
             EnrichmentRepository.putCachedClearart(item, item.clearartUrl)
@@ -880,7 +887,7 @@ class DetailViewModel(
             item.clearartUrl?.contains("thetvdb.com") == true &&
             pref != com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE
         val needsEnrichment = force || (
-            (isVideoMedia && (item.clearartUrl.isNullOrBlank() || hasStaleTvdbLogo)) ||
+            (isVideoMedia && (item.clearartUrl.isNullOrBlank() || hasStaleTvdbLogo || hasUpgradeableTmdbLogo)) ||
             item.releaseYear == null ||
             item.contentRating == null ||
             (isVideoMedia && item.runtimeMinutes == null) ||
@@ -903,6 +910,84 @@ class DetailViewModel(
 
         enrichmentFetchJob?.cancel()
         enrichmentFetchJob = viewModelScope.launch(Dispatchers.IO) {
+            var workingItem = item
+            // Fast background ID bridge for addon-origin items missing AniList/MAL/TMDB IDs (0ms tap navigation!)
+            val needsIdBridge = (workingItem.mediaType == MediaType.ANIME && workingItem.anilistId == null && workingItem.malId == null) ||
+                ((workingItem.mediaType == MediaType.MOVIE || workingItem.mediaType == MediaType.SHOW) && workingItem.tmdbId == null && !workingItem.imdbId.isNullOrBlank())
+            if (needsIdBridge) {
+                runCatching {
+                    val bridged = com.omnitrack.app.data.addons.CatalogAddonRepository.enrichAddonItemForLibraryOrPreview(
+                        com.omnitrack.app.data.search.SearchResultItem(
+                            title = workingItem.title,
+                            nativeTitle = workingItem.nativeTitle,
+                            synopsis = workingItem.synopsis,
+                            coverUrl = workingItem.coverUrl,
+                            bannerUrl = workingItem.bannerUrl,
+                            mediaType = workingItem.mediaType,
+                            releaseYear = workingItem.releaseYear,
+                            communityScore = workingItem.communityScore,
+                            sourceProvider = "Addon",
+                            anilistId = workingItem.anilistId,
+                            malId = workingItem.malId,
+                            bangumiId = workingItem.bangumiId,
+                            tmdbId = workingItem.tmdbId,
+                            imdbId = workingItem.imdbId,
+                            totalProgress = workingItem.totalProgress,
+                            searchAliases = workingItem.searchAliases
+                        )
+                    )
+                    val live = if (workingItem.id > 0L) repository.getMediaByIdOnce(workingItem.id) ?: workingItem else workingItem
+                    val patched = live.copy(
+                        nativeTitle = live.nativeTitle ?: bridged.nativeTitle,
+                        synopsis = live.synopsis?.takeIf { it.isNotBlank() } ?: bridged.synopsis,
+                        anilistId = live.anilistId ?: bridged.anilistId,
+                        malId = live.malId ?: bridged.malId,
+                        bangumiId = live.bangumiId ?: bridged.bangumiId,
+                        tmdbId = live.tmdbId ?: bridged.tmdbId,
+                        imdbId = live.imdbId ?: bridged.imdbId,
+                        searchAliases = live.searchAliases ?: bridged.searchAliases
+                    )
+                    if (patched != live) {
+                        workingItem = patched
+                        if (patched.id > 0L) {
+                            repository.updateMedia(patched)
+                            latestRoomItemCache[patched.id] = patched
+                        } else {
+                            updatePreviewEntity { patched }
+                        }
+                    }
+                }
+            }
+
+            // Optional Catalog Addon Metadata Enrichment (non-destructive, fills missing fields only)
+            runCatching {
+                val prefs = preferenceManager
+                    ?: runCatching { com.omnitrack.app.OmniTrackApplication.instance.preferenceManager }.getOrNull()
+                val addonSettings = prefs?.catalogAddonsSettings?.first()
+                if (addonSettings != null && addonSettings.useAddonsForDetailsMeta && addonSettings.addons.any { it.enabled && it.supportsMeta }) {
+                    val addonMeta = com.omnitrack.app.data.addons.CatalogAddonRepository.fetchMetaDetails(addonSettings, workingItem)
+                    if (addonMeta != null) {
+                        val live = if (workingItem.id > 0L) repository.getMediaByIdOnce(workingItem.id) ?: workingItem else workingItem
+                        val patched = live.copy(
+                            synopsis = live.synopsis?.takeIf { it.isNotBlank() } ?: addonMeta.synopsis,
+                            bannerUrl = live.bannerUrl?.takeIf { it.isNotBlank() } ?: addonMeta.bannerUrl,
+                            clearartUrl = live.clearartUrl?.takeIf { it.isNotBlank() } ?: addonMeta.clearartUrl,
+                            imdbId = live.imdbId?.takeIf { it.isNotBlank() } ?: addonMeta.imdbId,
+                            releaseYear = live.releaseYear?.takeIf { it.isNotBlank() } ?: addonMeta.releaseYear,
+                            communityScore = live.communityScore ?: addonMeta.communityScore
+                        )
+                        if (patched != live) {
+                            workingItem = patched
+                            if (patched.id > 0L) {
+                                repository.updateMedia(patched)
+                                latestRoomItemCache[patched.id] = patched
+                            } else {
+                                updatePreviewEntity { patched }
+                            }
+                        }
+                    }
+                }
+            }
             fun isStillCurrentItem(): Boolean {
                 if (!isActive) return false
                 return if (item.id > 0L) {
@@ -922,7 +1007,7 @@ class DetailViewModel(
                 ?: PreferenceManager.cachedOmdbApiKey.trim().ifBlank { null }
 
             val enrichment = enrichmentRepository.enrich(
-                item = item,
+                item = workingItem,
                 fanartApiKey = fanartKey,
                 tmdbApiKey = tmdbKey,
                 mdblistApiKey = mdbKey,
@@ -1702,6 +1787,18 @@ class DetailViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val localEpubFiles: StateFlow<List<com.omnitrack.app.data.db.entity.LocalEpubFileEntity>> =
+        combine(_mediaId, _previewItem) { id, prev ->
+            prev?.id?.takeIf { it > 0L } ?: id
+        }.distinctUntilChanged().flatMapLatest { activeId ->
+            if (activeId > 0L) {
+                repository.observeLocalEpubsForMedia(activeId)
+            } else {
+                flowOf(emptyList())
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val crossMediumEditions: StateFlow<List<MediaItemEntity>> = uiState
         .map { it.item?.crossMediumGroupId }
         .distinctUntilChanged()
@@ -2058,10 +2155,15 @@ class DetailViewModel(
         val isVideoMedia = entity.mediaType == MediaType.SHOW || entity.mediaType == MediaType.MOVIE || entity.mediaType == MediaType.ANIME
         if (!isVideoMedia) return false
         val pref = com.omnitrack.app.data.preferences.PreferenceManager.cachedPreferredTitleLanguage
+        val isShowOrMovieNonNative = (entity.mediaType == MediaType.SHOW || entity.mediaType == MediaType.MOVIE) &&
+            pref != com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE
         val existingLogo = entity.clearartUrl?.takeIf {
-            it.isNotBlank() && (!it.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE)
+            it.isNotBlank() &&
+                (!it.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE) &&
+                (!isShowOrMovieNonNative || !it.contains("image.tmdb.org", ignoreCase = true))
         } ?: EnrichmentRepository.getCachedClearart(entity)?.takeIf {
-            !it.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE
+            (!it.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE) &&
+                (!isShowOrMovieNonNative || !it.contains("image.tmdb.org", ignoreCase = true))
         }
         return existingLogo.isNullOrBlank()
     }
@@ -2256,7 +2358,8 @@ class DetailViewModel(
         userRating: Float?,
         userNote: String?,
         isBookmarked: Boolean,
-        customLabel: String?
+        customLabel: String?,
+        isNoteSpoiler: Boolean? = null
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val activePreview = _previewItem.value
@@ -2273,8 +2376,14 @@ class DetailViewModel(
                     userRating = userRating,
                     userNote = userNote,
                     isBookmarked = isBookmarked,
-                    customLabel = customLabel
+                    customLabel = customLabel,
+                    isNoteSpoiler = isNoteSpoiler
                 )
+                val current = repository.getMediaByIdOnce(targetMediaId)
+                if (current != null && (current.mediaType == MediaType.SHOW || current.mediaType == MediaType.ANIME)) {
+                    trackerSyncEngine?.pushEpisodeRatingToMdblist(current, seasonNumber, episodeNumber, userRating)
+                    trackerSyncEngine?.pushEpisodeRatingToTrakt(current, seasonNumber, episodeNumber, userRating)
+                }
             } else if (activePreview != null) {
                 val key = previewMetaKey(activePreview)
                 val existing = previewMetaCache[key].orEmpty().toMutableMap()
@@ -2287,12 +2396,77 @@ class DetailViewModel(
                     watchedAtMs = prev?.watchedAtMs,
                     userRating = userRating,
                     userNote = userNote?.trim()?.takeIf { it.isNotBlank() },
+                    isNoteSpoiler = isNoteSpoiler ?: prev?.isNoteSpoiler ?: false,
                     isBookmarked = isBookmarked,
                     customLabel = customLabel?.trim()?.takeIf { it.isNotBlank() }
                 )
                 previewMetaCache[key] = existing
                 _previewEpisodeMeta.value = existing
             }
+        }
+    }
+
+    fun shareEpisodeCommentToTrakt(
+        seasonNumber: Int,
+        episodeNumber: Int,
+        comment: String,
+        spoiler: Boolean,
+        onResult: (String) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val targetId = _mediaId.value
+            val current = if (targetId > 0L) repository.getMediaByIdOnce(targetId) else _previewItem.value
+            if (current == null) {
+                withContext(Dispatchers.Main) { onResult("Could not load entry") }
+                return@launch
+            }
+            val outcome = trackerSyncEngine?.pushEpisodeCommentToTrakt(current, seasonNumber, episodeNumber, comment, spoiler)
+            val msg = outcome?.message ?: "Trakt sync unavailable"
+            withContext(Dispatchers.Main) { onResult(msg) }
+        }
+    }
+
+    fun syncSingleEpisodeRatingNow(
+        seasonNumber: Int,
+        episodeNumber: Int,
+        rating: Float?,
+        onResult: (String) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val targetId = _mediaId.value
+            val current = if (targetId > 0L) repository.getMediaByIdOnce(targetId) else _previewItem.value
+            if (current == null) {
+                withContext(Dispatchers.Main) { onResult("Could not load entry") }
+                return@launch
+            }
+            val engine = trackerSyncEngine
+            if (engine == null) {
+                withContext(Dispatchers.Main) { onResult("Sync engine unavailable") }
+                return@launch
+            }
+            val succeeded = mutableListOf<String>()
+            val failed = mutableListOf<String>()
+            val traktRes = engine.pushEpisodeRatingToTrakt(current, seasonNumber, episodeNumber, rating)
+            if (traktRes.success) {
+                succeeded.add("Trakt")
+            } else if (!traktRes.message.contains("not signed in", ignoreCase = true) &&
+                !traktRes.message.contains("not applicable", ignoreCase = true)
+            ) {
+                failed.add("Trakt: ${traktRes.message}")
+            }
+            val mdbEnabled = com.omnitrack.app.data.preferences.PreferenceManager.cachedMdblistTrackerEnabled &&
+                com.omnitrack.app.data.preferences.PreferenceManager.cachedMdblistApiKey.isNotBlank()
+            if (mdbEnabled) {
+                val mdbOk = engine.pushEpisodeRatingToMdblist(current, seasonNumber, episodeNumber, rating)
+                if (mdbOk) succeeded.add("MDBList")
+                else failed.add("MDBList: could not sync episode rating")
+            }
+            val msg = when {
+                succeeded.isNotEmpty() -> "Synced episode rating to ${succeeded.joinToString(" · ")}"
+                failed.isNotEmpty() -> failed.first()
+                else -> "Connect Trakt or MDBList in Tracker Accounts first"
+            }
+            withContext(Dispatchers.Main) { onResult(msg) }
         }
     }
 
@@ -2547,6 +2721,13 @@ class DetailViewModel(
 
     private fun loadRecommendationsAndReviews(item: MediaItemEntity, force: Boolean = false) {
         if (item.isCustomEntry && !force) {
+            if ((item.totalProgress ?: 0.0) > 0.0) {
+                when (item.mediaType) {
+                    MediaType.NOVEL -> launchNovelSeriesFetch(item)
+                    MediaType.MANGA -> launchMangaSeriesFetch(item)
+                    else -> Unit
+                }
+            }
             val gen = activeTransitionGen
             markTransitionAuxReady(gen)
             markTransitionSeriesReady(gen)
@@ -2682,7 +2863,9 @@ class DetailViewModel(
                 if (it.endDate != null) _endDate.value = it.endDate
                 if (it.externalLinks.isNotEmpty()) _externalLinks.value = it.externalLinks
                 if (it.seasonMalIds.isNotEmpty()) _seasonMalIds.value = it.seasonMalIds
-                if (it.heroClearLogoUrl != null) _heroClearLogoUrl.value = it.heroClearLogoUrl
+                if (it.heroClearLogoUrl != null && !(_heroClearLogoUrl.value?.contains("images.metahub.space", ignoreCase = true) == true && it.heroClearLogoUrl.contains("image.tmdb.org", ignoreCase = true))) {
+                    _heroClearLogoUrl.value = it.heroClearLogoUrl
+                }
                 _isMangaSeasonGrouped.value = it.isMangaSeasonGrouped
                 _novelDetailMeta.value = it.novelDetailMeta
                 _vnDetailMeta.value = it.vnDetailMeta
@@ -2695,6 +2878,23 @@ class DetailViewModel(
 
             fun persistAuxCache() {
                 if (!isStillCurrentItem()) return
+                val aliasCandidate = com.omnitrack.app.data.search.mergeSearchAliases(
+                    item.searchAliases,
+                    item.title,
+                    item.nativeTitle,
+                    _englishTitle.value,
+                    _romajiTitle.value,
+                    *_synonyms.value.toTypedArray()
+                )
+                if (item.id > 0L && !aliasCandidate.isNullOrBlank() && aliasCandidate != item.searchAliases) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val latest = repository.getMediaByIdOnce(item.id) ?: return@launch
+                        val merged = com.omnitrack.app.data.search.mergeSearchAliases(latest.searchAliases, aliasCandidate)
+                        if (merged != latest.searchAliases) {
+                            repository.updateMedia(latest.copy(searchAliases = merged))
+                        }
+                    }
+                }
                 val aux = CachedDetailAux(
                     recommendations = _recommendations.value,
                     reviews = _reviews.value,
@@ -3048,8 +3248,14 @@ class DetailViewModel(
                         val bannerDisabled = latest.artworkRole == "DISABLE_BANNER" || latest.customBannerPath == "NONE"
                         val allowedBookBanner = bookData.bannerUrl?.takeUnless { isArtSourceExcluded(it, excluded, "WIKIMEDIA COMMONS") }
                         val allowedBookCover = bookData.coverUrl?.takeUnless { isArtSourceExcluded(it, excluded) }
+                        val isLocalBook = !latest.localEpubUri.isNullOrBlank() ||
+                            !latest.localEpubFolderId.isNullOrBlank() ||
+                            latest.platform.equals("Local EPUB", ignoreCase = true)
+                        val allowLocalOnlineArt = preferenceManager?.localBooksSettings?.firstOrNull()?.useArtworkPriorityForLocalBooks
+                            ?: PreferenceManager.cachedLocalBooksSettings.useArtworkPriorityForLocalBooks
                         val nextBanner = latest.bannerUrl
-                        val nextCover = latest.coverUrl.takeIf { it.isNotBlank() } ?: allowedBookCover.orEmpty()
+                        val nextCover = latest.coverUrl.takeIf { it.isNotBlank() }
+                            ?: if (!isLocalBook || allowLocalOnlineArt) allowedBookCover.orEmpty() else ""
                         val updated = latest.copy(
                             openLibraryId = latest.openLibraryId?.takeIf { it.isNotBlank() } ?: bookData.resolvedOpenLibraryId,
                             hardcoverId = latest.hardcoverId?.takeIf { it.isNotBlank() } ?: bookData.resolvedHardcoverId,
@@ -3707,8 +3913,13 @@ class DetailViewModel(
                                         currentSyn.endsWith("[") ||
                                         (hasBoundAniList && animeDetails.synopsis != null && animeDetails.synopsis.length > currentSyn.length)
                                     val freshAlCover = animeDetails.coverUrl?.takeIf { it.isNotBlank() }
+                                    val isLocalEntry = !currentItem.localEpubUri.isNullOrBlank() ||
+                                        !currentItem.localEpubFolderId.isNullOrBlank() ||
+                                        currentItem.platform.equals("Local EPUB", ignoreCase = true)
+                                    val allowLocalOnlineArt = preferenceManager?.localBooksSettings?.firstOrNull()?.useArtworkPriorityForLocalBooks
+                                        ?: PreferenceManager.cachedLocalBooksSettings.useArtworkPriorityForLocalBooks
                                     val shouldRefreshCover = freshAlCover != null && (
-                                        currentItem.coverUrl.isBlank() ||
+                                        (currentItem.coverUrl.isBlank() && (!isLocalEntry || allowLocalOnlineArt)) ||
                                             (currentItem.coverUrl.contains("anilist.co", ignoreCase = true) &&
                                                 currentItem.coverUrl != freshAlCover &&
                                                 (currentItem.customCoverPath.isNullOrBlank() ||
@@ -3990,15 +4201,58 @@ class DetailViewModel(
     private fun launchMangaSeriesFetch(item: MediaItemEntity) {
         val seriesGen = activeTransitionGen
         seriesFetchJob?.cancel()
+        val cachedBridgeTotal = com.omnitrack.app.data.chimanew.ChimanewBridgeManager.peekCachedTotalChapters(item)
+        val instantTotal = maxOf(
+            item.totalProgress?.toInt() ?: 0,
+            item.currentProgress.toInt(),
+            cachedBridgeTotal
+        ).coerceIn(0, 2000)
+        if (instantTotal > 0 && _realEpisodes.value.size < instantTotal) {
+            val instantSeason = com.omnitrack.app.data.model.MediaSeason(
+                seasonNumber = 1,
+                name = "Chapters",
+                episodeCount = instantTotal,
+                posterUrl = item.customCoverPath?.takeIf { it.isNotBlank() } ?: item.coverUrl
+            )
+            val instantEps = (1..instantTotal).map { ch ->
+                com.omnitrack.app.data.model.MediaEpisode(
+                    id = ch.toLong(),
+                    episodeNumber = ch,
+                    seasonNumber = 1,
+                    title = "Chapter $ch",
+                    overview = null,
+                    stillUrl = null,
+                    airDate = null,
+                    runtimeMinutes = null
+                )
+            }
+            _isMangaSeasonGrouped.value = false
+            _realSeasons.value = listOf(instantSeason)
+            _episodesBySeason.value = mapOf(1 to instantEps)
+            _selectedSeasonNumber.value = 1
+            _realEpisodes.value = instantEps
+            markTransitionSeriesReady(seriesGen)
+        }
         seriesFetchJob = viewModelScope.launch(Dispatchers.IO) {
             try {
+                val mangaAliases = (item.searchAliases?.split("|").orEmpty() + _synonyms.value)
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                val effectiveKnownTotal = maxOf(item.totalProgress?.toInt() ?: 0, cachedBridgeTotal).takeIf { it > 0 }
                 val content = enrichmentRepository.fetchMangaVolumesAndChapters(
                     title = item.title,
                     anilistId = item.anilistId,
                     malId = item.malId,
                     mangadexId = item.mangadexId,
-                    knownTotalChapters = item.totalProgress?.toInt(),
-                    fallbackCoverUrl = item.customCoverPath?.takeIf { it.isNotBlank() } ?: item.coverUrl
+                    knownTotalChapters = effectiveKnownTotal,
+                    fallbackCoverUrl = item.customCoverPath?.takeIf { it.isNotBlank() } ?: item.coverUrl,
+                    englishTitle = _englishTitle.value,
+                    romajiTitle = _romajiTitle.value,
+                    nativeTitle = item.nativeTitle,
+                    currentProgressFloor = item.currentProgress.toInt(),
+                    mangaUpdatesId = item.mangaUpdatesId,
+                    aliases = mangaAliases
                 )
                 val isStillCurrent = if (item.id > 0) _mediaId.value == item.id else (_previewItem.value?.id == item.id || _previewItem.value?.title == item.title)
                 if (!isStillCurrent) return@launch
@@ -4037,8 +4291,10 @@ class DetailViewModel(
                     val latest = repository.getMediaById(item.id).firstOrNull()
                     if (latest != null) {
                         val nextMdId = latest.mangadexId ?: content.resolvedMangaDexId
-                        val nextTotal = if (latest.totalProgress == null || latest.totalProgress == 0.0) {
-                            content.totalChapters?.toDouble() ?: latest.totalProgress
+                        val currentTotalInt = latest.totalProgress?.toInt() ?: 0
+                        val resolvedTotal = content.totalChapters
+                        val nextTotal = if (resolvedTotal != null && (currentTotalInt <= 0 || resolvedTotal > currentTotalInt)) {
+                            resolvedTotal.toDouble()
                         } else latest.totalProgress
                         val updated = latest.copy(mangadexId = nextMdId, totalProgress = nextTotal)
                         if (updated != latest) {
@@ -4137,6 +4393,83 @@ class DetailViewModel(
                     if (item.id > 0L) {
                         SeriesContentMemoryCache.putSeasons(item, null, content.seasons, item.anilistId)
                         SeriesContentMemoryCache.putEpisodesBySeason(item, null, content.episodesBySeason, item.anilistId)
+                    }
+                } else if (isStillCurrentItem()) {
+                    val localEpubs = if (item.id > 0L) repository.getLocalEpubsForMediaOnce(item.id) else emptyList()
+                    if (localEpubs.size > 1) {
+                        val synthVols = localEpubs.mapIndexed { idx, epub ->
+                            val volNum = epub.volumeNumber?.takeIf { it > 0 && it < 1000 } ?: (idx + 1)
+                            MediaEpisode(
+                                id = 1_000_000L + idx,
+                                episodeNumber = volNum,
+                                seasonNumber = 1,
+                                title = epub.volumeLabel?.takeIf { it.isNotBlank() } ?: epub.displayTitle,
+                                stillUrl = epub.coverPath
+                            )
+                        }
+                        val synthSeason = MediaSeason(
+                            seasonNumber = 1,
+                            name = "Volumes",
+                            episodeCount = synthVols.size,
+                            posterUrl = localEpubs.firstNotNullOfOrNull { it.coverPath }
+                        )
+                        _novelDetailMeta.update { it.copy(resolvedMode = true) }
+                        _isMangaSeasonGrouped.value = false
+                        _realSeasons.value = listOf(synthSeason)
+                        _episodesBySeason.value = mapOf(1 to synthVols)
+                        _selectedSeasonNumber.value = 1
+                        _realEpisodes.value = synthVols
+                    } else {
+                        val totalCh = (item.totalProgress?.toInt()?.takeIf { it > 0 }
+                            ?: localEpubs.firstOrNull()?.chapterCount?.takeIf { it > 0 }
+                            ?: 0).coerceAtMost(5000)
+                        if (totalCh > 0) {
+                            val synthSeasons = mutableListOf<MediaSeason>()
+                            val synthBySeason = LinkedHashMap<Int, List<MediaEpisode>>()
+                            if (totalCh > 100) {
+                                var start = 1
+                                var sNum = 1
+                                while (start <= totalCh) {
+                                    val end = minOf(start + 99, totalCh)
+                                    val eps = (start..end).map { ch ->
+                                        MediaEpisode(
+                                            id = ch.toLong(),
+                                            episodeNumber = ch,
+                                            seasonNumber = sNum,
+                                            title = "Chapter $ch"
+                                        )
+                                    }
+                                    synthSeasons.add(MediaSeason(seasonNumber = sNum, name = "Ch. $start–$end", episodeCount = eps.size))
+                                    synthBySeason[sNum] = eps
+                                    start = end + 1
+                                    sNum++
+                                }
+                            } else {
+                                val eps = (1..totalCh).map { ch ->
+                                    MediaEpisode(
+                                        id = ch.toLong(),
+                                        episodeNumber = ch,
+                                        seasonNumber = 1,
+                                        title = "Chapter $ch"
+                                    )
+                                }
+                                synthSeasons.add(MediaSeason(seasonNumber = 1, name = "Chapters", episodeCount = eps.size))
+                                synthBySeason[1] = eps
+                            }
+                            val currentProg = item.currentProgress.toInt()
+                            val targetSeason = if (currentProg > 0) {
+                                synthBySeason.entries.firstOrNull { (_, eps) -> eps.any { it.episodeNumber >= currentProg } }?.key
+                                    ?: synthSeasons.first().seasonNumber
+                            } else {
+                                synthSeasons.first().seasonNumber
+                            }
+                            _novelDetailMeta.update { it.copy(resolvedMode = false) }
+                            _isMangaSeasonGrouped.value = false
+                            _realSeasons.value = synthSeasons
+                            _episodesBySeason.value = synthBySeason
+                            _selectedSeasonNumber.value = targetSeason
+                            _realEpisodes.value = synthBySeason[targetSeason].orEmpty()
+                        }
                     }
                 }
 
@@ -4711,7 +5044,10 @@ class DetailViewModel(
         val regularSeasons = seasons.filter { it.seasonNumber > 0 }.sortedBy { it.seasonNumber }
         val orderedSeasons = if (regularSeasons.isNotEmpty()) regularSeasons else seasons.sortedBy { it.seasonNumber }
 
-        val watchedRegular = watchedEpisodes.filter { (s, e) -> s > 0 && e > 0 }
+        val watchedRegular = watchedEpisodes.filter { (s, e) ->
+            s > 0 && e > 0 && e < 100_000 &&
+                episodesBySeason[s]?.firstOrNull { it.episodeNumber == e }?.isExtra != true
+        }
         if (watchedRegular.isNotEmpty()) {
             val lastWatched = watchedRegular.maxWithOrNull(
                 compareBy<Pair<Int, Int>>({ it.first }, { it.second })
@@ -4719,7 +5055,7 @@ class DetailViewModel(
             if (lastWatched != null) {
                 val (lastSeason, lastEp) = lastWatched
                 val seasonObj = orderedSeasons.firstOrNull { it.seasonNumber == lastSeason }
-                val seasonEps = episodesBySeason[lastSeason].orEmpty()
+                val seasonEps = episodesBySeason[lastSeason].orEmpty().filter { !it.isExtra }
                 val effectiveCount = maxOf(seasonObj?.episodeCount ?: 0, seasonEps.size)
                 val hasMoreInSameSeason = when {
                     seasonEps.isNotEmpty() -> seasonEps.any { ep ->
@@ -4748,9 +5084,24 @@ class DetailViewModel(
         }
 
         if (currentProgress > 0 && regularSeasons.isNotEmpty()) {
+            val usesCumulativeNumbering = regularSeasons.any { s ->
+                s.seasonNumber > 1 &&
+                    episodesBySeason[s.seasonNumber]?.firstOrNull { !it.isExtra }?.episodeNumber?.let { it > 1 } == true
+            }
+            if (usesCumulativeNumbering) {
+                val nextVol = regularSeasons.firstOrNull { s ->
+                    episodesBySeason[s.seasonNumber]?.any { !it.isExtra && it.episodeNumber > currentProgress } == true
+                }
+                if (nextVol != null) return nextVol.seasonNumber
+                val containingVol = regularSeasons.lastOrNull { s ->
+                    episodesBySeason[s.seasonNumber]?.any { !it.isExtra && it.episodeNumber <= currentProgress } == true
+                }
+                if (containingVol != null) return containingVol.seasonNumber
+            }
             var remaining = currentProgress
             for (s in regularSeasons) {
-                val count = maxOf(s.episodeCount, episodesBySeason[s.seasonNumber]?.size ?: 0)
+                val regularCount = episodesBySeason[s.seasonNumber]?.count { !it.isExtra } ?: 0
+                val count = maxOf(s.episodeCount, regularCount)
                 if (count <= 0) return s.seasonNumber
                 if (remaining < count) return s.seasonNumber
                 remaining -= count
@@ -5029,7 +5380,7 @@ class DetailViewModel(
         val sortedSeasons = _realSeasons.value.filter { it.seasonNumber > 0 }.sortedBy { it.seasonNumber }
         for (s in sortedSeasons) {
             if (s.seasonNumber < targetSeason) {
-                val eps = _episodesBySeason.value[s.seasonNumber]
+                val eps = _episodesBySeason.value[s.seasonNumber]?.filter { !it.isExtra }
                 if (!eps.isNullOrEmpty()) {
                     val toAdd = if (skipFillers) eps.filter { !it.isFiller } else eps
                     pairs.addAll(toAdd.map { s.seasonNumber to it.episodeNumber })
@@ -5038,7 +5389,7 @@ class DetailViewModel(
                     pairs.addAll((1..count).map { s.seasonNumber to it })
                 }
             } else if (s.seasonNumber == targetSeason) {
-                val eps = _episodesBySeason.value[s.seasonNumber] ?: _realEpisodes.value
+                val eps = (_episodesBySeason.value[s.seasonNumber] ?: _realEpisodes.value).filter { !it.isExtra }
                 var filtered = eps.filter { it.seasonNumber == targetSeason && it.episodeNumber <= targetEpisode }
                 if (skipFillers) {
                     filtered = filtered.filter { !it.isFiller || it.episodeNumber == targetEpisode }
@@ -5251,6 +5602,9 @@ class DetailViewModel(
     ) {
         if (activeMediaId <= 0L || pairs.isEmpty()) return
         repository.setMultipleEpisodesWatched(activeMediaId, pairs, watched)
+        if (!watched && (activeItem.mediaType == MediaType.NOVEL || activeItem.mediaType == MediaType.BOOK)) {
+            syncLocalEpubsForVolumeReadChange(activeMediaId, pairs.map { it.second }.toSet(), markRead = false)
+        }
         refreshSiblingSeasonBridge()
 
         val sibMap = _siblingSeasonEntities.value
@@ -5325,6 +5679,14 @@ class DetailViewModel(
             val mediaId = ensureLibraryMediaId()
             if (mediaId <= 0) return@launch
             val item = repository.getMediaByIdOnce(mediaId) ?: return@launch
+            if (episode.isExtra) {
+                val currentProgress = repository.getEpisodeProgressOnce(mediaId)
+                val isCurrentlyWatched = currentProgress.any {
+                    it.isWatched && it.seasonNumber == episode.seasonNumber && it.episodeNumber == episode.episodeNumber
+                }
+                repository.setEpisodeWatched(mediaId, episode.seasonNumber, episode.episodeNumber, !isCurrentlyWatched)
+                return@launch
+            }
             val totalEps = _episodesBySeason.value.values.sumOf { it.size }.coerceAtLeast(_realEpisodes.value.size)
             val isLargeReadingEntry = (item.mediaType == MediaType.NOVEL || item.mediaType == MediaType.MANGA) && totalEps > 200
             if (isLargeReadingEntry) {
@@ -5343,13 +5705,14 @@ class DetailViewModel(
                 val targetProgress = calculateCumulativeProgress(episode.seasonNumber, episode.episodeNumber)
                 applyEpisodePairsAcrossSiblings(mediaId, item, pairs, watched = true, fallbackTargetProgress = targetProgress)
             } else {
-                val seasonEps = _episodesBySeason.value[episode.seasonNumber]
-                    ?: _realEpisodes.value.filter { it.seasonNumber == episode.seasonNumber }
+                val seasonEps = (_episodesBySeason.value[episode.seasonNumber]
+                    ?: _realEpisodes.value.filter { it.seasonNumber == episode.seasonNumber })
+                    .filter { !it.isExtra }
                 val epsToUnmark = seasonEps.filter { it.episodeNumber >= episode.episodeNumber }
                 val pairs = if (epsToUnmark.isNotEmpty()) {
                     epsToUnmark.map { it.seasonNumber to it.episodeNumber }
                 } else {
-                    effectiveWatched.filter { it.first == episode.seasonNumber && it.second >= episode.episodeNumber }.toList()
+                    effectiveWatched.filter { it.first == episode.seasonNumber && it.second >= episode.episodeNumber && it.second < 100_000 }.toList()
                         .ifEmpty { listOf(episode.seasonNumber to episode.episodeNumber) }
                 }
                 val targetProgress = calculateCumulativeProgress(episode.seasonNumber, episode.episodeNumber - 1).coerceAtLeast(0.0)
@@ -5359,6 +5722,10 @@ class DetailViewModel(
     }
 
     fun markPreviousEpisodesWatched(episode: MediaEpisode) {
+        if (episode.isExtra) {
+            toggleEpisodeWatched(episode)
+            return
+        }
         hasUserManuallySelectedSeason = true
         viewModelScope.launch(Dispatchers.IO) {
             val mediaId = ensureLibraryMediaId()
@@ -5384,8 +5751,9 @@ class DetailViewModel(
             if (mediaId <= 0) return@launch
             val item = repository.getMediaByIdOnce(mediaId) ?: return@launch
             val seasonObj = _realSeasons.value.firstOrNull { it.seasonNumber == seasonNumber }
-            val seasonEps = _episodesBySeason.value[seasonNumber]
-                ?: _realEpisodes.value.filter { it.seasonNumber == seasonNumber }
+            val seasonEps = (_episodesBySeason.value[seasonNumber]
+                ?: _realEpisodes.value.filter { it.seasonNumber == seasonNumber })
+                .filter { !it.isExtra }
             val totalEps = _episodesBySeason.value.values.sumOf { it.size }.coerceAtLeast(_realEpisodes.value.size)
             val isLargeReadingEntry = (item.mediaType == MediaType.NOVEL || item.mediaType == MediaType.MANGA) && totalEps > 200
             if (isLargeReadingEntry) {
@@ -5442,7 +5810,7 @@ class DetailViewModel(
             val isLargeReadingEntry = (item.mediaType == MediaType.NOVEL || item.mediaType == MediaType.MANGA) && totalEps > 200
             if (isLargeReadingEntry) {
                 val maxPrevCh = earlierSeasons.maxOfOrNull { s ->
-                    _episodesBySeason.value[s.seasonNumber]?.maxOfOrNull { it.episodeNumber } ?: 0
+                    _episodesBySeason.value[s.seasonNumber]?.filter { !it.isExtra }?.maxOfOrNull { it.episodeNumber } ?: 0
                 } ?: 0
                 if (maxPrevCh > 0) applyReadingProgressTarget(mediaId, item, maxPrevCh)
                 return@launch
@@ -6535,14 +6903,31 @@ class DetailViewModel(
 
     fun updateCustomEntryDetails(updated: MediaItemEntity) {
         viewModelScope.launch {
+            val prev = if (updated.id > 0L) repository.getMediaByIdOnce(updated.id) else _previewItem.value
             val withTs = updated.copy(lastUpdated = System.currentTimeMillis())
             if (withTs.id > 0L) {
                 repository.updateMedia(withTs)
                 latestRoomItemCache[withTs.id] = withTs
             }
             updatePreviewEntity { withTs }
+            val progressOrTitleChanged = prev == null ||
+                prev.totalProgress != withTs.totalProgress ||
+                prev.currentProgress != withTs.currentProgress ||
+                prev.title != withTs.title ||
+                prev.platform != withTs.platform
             withContext(Dispatchers.IO) {
                 refreshSiblingSeasonBridge()
+                if (progressOrTitleChanged) {
+                    SeriesContentMemoryCache.clearEpisodeCaches()
+                    enrichmentRepository.clearNovelSeriesCacheFor(withTs)
+                    activeSeriesFetchKey = null
+                    loadedAuxKeys.removeAll { it.startsWith("${withTs.id}_") }
+                    when (withTs.mediaType) {
+                        MediaType.NOVEL -> launchNovelSeriesFetch(withTs)
+                        MediaType.MANGA -> launchMangaSeriesFetch(withTs)
+                        else -> Unit
+                    }
+                }
             }
         }
     }
@@ -6559,6 +6944,835 @@ class DetailViewModel(
             val mediaId = ensureLibraryMediaId()
             if (mediaId <= 0L) return@launch
             repository.upsertSeasonMeta(mediaId, seasonNumber, rating, note)
+            val current = repository.getMediaByIdOnce(mediaId) ?: uiState.value.item ?: return@launch
+
+            // Propagate rating & note to linked sibling anime/show season entry (if merged) and auto-push its trackers
+            val rootId = rootSeasonGroupId(current)
+            val sibling = _siblingSeasonEntities.value[seasonNumber]
+                ?: repository.findLinkedChildren(rootId).firstOrNull { it.linkedSeasonNumber == seasonNumber }
+            if (sibling != null && sibling.id > 0L) {
+                val liveSibling = repository.getMediaByIdOnce(sibling.id) ?: sibling
+                val normalizedNote = note?.trim()?.takeIf { it.isNotBlank() }
+                val updatedSibling = liveSibling.copy(
+                    userRating = rating,
+                    personalNotes = normalizedNote ?: liveSibling.personalNotes,
+                    lastUpdated = System.currentTimeMillis()
+                )
+                repository.updateMedia(updatedSibling)
+                latestRoomItemCache[updatedSibling.id] = updatedSibling
+                scheduleDebouncedAutoPush(updatedSibling)
+            }
+
+            // Push per-season rating directly to Trakt for TV shows / anime
+            if (current.mediaType == MediaType.SHOW || current.mediaType == MediaType.ANIME) {
+                trackerSyncEngine?.pushSeasonRatingToTrakt(current, seasonNumber, rating)
+            }
+        }
+    }
+
+    private val autoSyncTimestamps = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    @Volatile
+    private var lastGlobalMoonAutoSyncMs: Long = 0L
+
+    private val _isPullRefreshingDetails = MutableStateFlow(false)
+    val isPullRefreshingDetails: StateFlow<Boolean> = _isPullRefreshingDetails.asStateFlow()
+
+    /**
+     * Explicit user pull-to-refresh on any library entry's Details page.
+     * Bypasses cooldowns and freshly checks Chimanew, Moon+ Reader Pro, and connected Trackers.
+     */
+    fun pullToRefreshDetails(
+        context: android.content.Context,
+        onFinished: (String?) -> Unit = {}
+    ) {
+        val current = uiState.value.item?.takeIf { it.id > 0L && !uiState.value.isPreviewMode } ?: return
+        if (_isPullRefreshingDetails.value) return
+        autoSyncTimestamps[current.id] = System.currentTimeMillis()
+        viewModelScope.launch(Dispatchers.IO) {
+            _isPullRefreshingDetails.value = true
+            val updatedSources = mutableListOf<String>()
+            try {
+                val prefs = preferenceManager
+                    ?: runCatching { com.omnitrack.app.OmniTrackApplication.instance.preferenceManager }.getOrNull()
+                    ?: return@launch
+                val live = repository.getMediaByIdOnce(current.id) ?: current
+
+                // 1. Chimanew Live Bridge (force fresh query)
+                if (live.mediaType == MediaType.MANGA || live.mediaType == MediaType.NOVEL) {
+                    val chimanewChanged = runCatching {
+                        com.omnitrack.app.data.chimanew.ChimanewBridgeManager.syncSingleItemFromInstalledChimanew(
+                            context = context,
+                            item = live,
+                            repository = repository,
+                            preferenceManager = prefs,
+                            forceRefresh = true
+                        )
+                    }.getOrDefault(false)
+                    if (chimanewChanged) updatedSources.add("Chimanew")
+                    val refreshed = repository.getMediaByIdOnce(live.id) ?: live
+                    val maxLoadedEp = _realEpisodes.value.maxOfOrNull { it.episodeNumber } ?: 0
+                    val shouldReloadSeries = chimanewChanged ||
+                        _realSeasons.value.isEmpty() ||
+                        (refreshed.mediaType == MediaType.MANGA && (refreshed.totalProgress ?: 0.0) > maxLoadedEp.toDouble())
+                    if (shouldReloadSeries) {
+                        latestRoomItemCache[refreshed.id] = refreshed
+                        enrichmentRepository.clearMangaSeriesCacheFor(refreshed)
+                        enrichmentRepository.clearNovelSeriesCacheFor(refreshed)
+                        SeriesContentMemoryCache.clearEpisodeCaches()
+                        activeSeriesFetchKey = null
+                        withContext(Dispatchers.Main) {
+                            if (refreshed.mediaType == MediaType.MANGA) {
+                                launchMangaSeriesFetch(refreshed)
+                            } else if (refreshed.mediaType == MediaType.NOVEL) {
+                                launchNovelSeriesFetch(refreshed)
+                            }
+                        }
+                    }
+                }
+
+                // 2. Moon+ Reader Pro (force fresh check if linked)
+                if (live.mediaType == MediaType.NOVEL || live.mediaType == MediaType.BOOK) {
+                    val localSettings = prefs.localBooksSettings.first()
+                    val moonUri = localSettings.moonSyncFolderUri?.takeIf { it.isNotBlank() }
+                    if (moonUri != null && repository.getLocalEpubsForMediaOnce(live.id).isNotEmpty()) {
+                        lastGlobalMoonAutoSyncMs = System.currentTimeMillis()
+                        val res = runCatching {
+                            com.omnitrack.app.data.localbooks.MoonReaderSyncParser.syncFromMoonFolder(
+                                context = context,
+                                folderUriString = moonUri,
+                                repository = repository,
+                                preferenceManager = prefs
+                            )
+                        }.getOrNull()
+                        if (res != null && res.matchedBooks > 0) {
+                            prefs.updateLocalBooksSettings { it.copy(moonLastSyncedMs = System.currentTimeMillis()) }
+                            updatedSources.add("Moon+ Reader")
+                        }
+                    }
+                }
+
+                // 3. Connected Trackers
+                if (live.mediaType == MediaType.MOVIE ||
+                    live.mediaType == MediaType.SHOW ||
+                    live.mediaType == MediaType.ANIME ||
+                    live.mediaType == MediaType.MANGA
+                ) {
+                    val latestBeforeTracker = repository.getMediaByIdOnce(live.id) ?: live
+                    val trackerMsg = runCatching {
+                        trackerSyncEngine?.syncSingleItemFromNuvioReturn(latestBeforeTracker)
+                    }.getOrNull()
+                    if (!trackerMsg.isNullOrBlank()) {
+                        updatedSources.add("Trackers")
+                        if (latestBeforeTracker.mediaType == MediaType.MANGA) {
+                            val afterTracker = repository.getMediaByIdOnce(live.id) ?: latestBeforeTracker
+                            latestRoomItemCache[afterTracker.id] = afterTracker
+                            enrichmentRepository.clearMangaSeriesCacheFor(afterTracker)
+                            SeriesContentMemoryCache.clearEpisodeCaches()
+                            activeSeriesFetchKey = null
+                            withContext(Dispatchers.Main) {
+                                launchMangaSeriesFetch(afterTracker)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                _isPullRefreshingDetails.value = false
+            }
+            val msg = if (updatedSources.isNotEmpty()) {
+                "Updated from ${updatedSources.distinct().joinToString(" & ")}"
+            } else {
+                "Up to date"
+            }
+            withContext(Dispatchers.Main) {
+                onFinished(msg)
+            }
+        }
+    }
+
+    /**
+     * Quietly checks for fresh updates when opening a library entry's Details page:
+     * - Manga/Novel: pulls latest read chapter & total chapters from Chimanew's live bridge and reloads chapters if newly populated
+     * - Novel/Book with local EPUBs: checks Moon+ Reader Pro progress (2-minute global cooldown)
+     * - Movie/Show/Anime/Manga: checks connected trackers (Trakt/MDBList/AniList/MAL/SIMKL)
+     * Throttled to once per 60 seconds per item to stay lightweight and quota-friendly.
+     */
+    fun autoSyncOnDetailsOpen(context: android.content.Context) {
+        val current = uiState.value.item?.takeIf { it.id > 0L && !uiState.value.isPreviewMode } ?: return
+        val now = System.currentTimeMillis()
+        val last = autoSyncTimestamps[current.id] ?: 0L
+        if (now - last < 60_000L) return
+        autoSyncTimestamps[current.id] = now
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val prefs = preferenceManager
+                ?: runCatching { com.omnitrack.app.OmniTrackApplication.instance.preferenceManager }.getOrNull()
+                ?: return@launch
+            val live = repository.getMediaByIdOnce(current.id) ?: current
+
+            // 1. Chimanew Live Bridge check for Manga & Novels
+            if (live.mediaType == MediaType.MANGA || live.mediaType == MediaType.NOVEL) {
+                val chimanewChanged = runCatching {
+                    com.omnitrack.app.data.chimanew.ChimanewBridgeManager.syncSingleItemFromInstalledChimanew(
+                        context = context,
+                        item = live,
+                        repository = repository,
+                        preferenceManager = prefs,
+                        forceRefresh = false
+                    )
+                }.getOrDefault(false)
+                val refreshed = repository.getMediaByIdOnce(live.id) ?: live
+                val maxLoadedEp = _realEpisodes.value.maxOfOrNull { it.episodeNumber } ?: 0
+                val prevTotal = live.totalProgress ?: 0.0
+                val newTotal = refreshed.totalProgress ?: 0.0
+                val fetchRunning = seriesFetchJob?.isActive == true
+                val needsChapterReload = (newTotal > prevTotal) ||
+                    (!fetchRunning && (chimanewChanged ||
+                        (refreshed.mediaType == MediaType.MANGA && newTotal > maxLoadedEp.toDouble())))
+                if (needsChapterReload) {
+                    latestRoomItemCache[refreshed.id] = refreshed
+                    enrichmentRepository.clearMangaSeriesCacheFor(refreshed)
+                    enrichmentRepository.clearNovelSeriesCacheFor(refreshed)
+                    SeriesContentMemoryCache.clearEpisodeCaches()
+                    activeSeriesFetchKey = null
+                    withContext(Dispatchers.Main) {
+                        if (refreshed.mediaType == MediaType.MANGA) {
+                            launchMangaSeriesFetch(refreshed)
+                        } else if (refreshed.mediaType == MediaType.NOVEL) {
+                            launchNovelSeriesFetch(refreshed)
+                        }
+                    }
+                }
+            }
+
+            // 2. Moon+ Reader Pro check for Novels/Books with local EPUBs (2-minute global cooldown)
+            if (live.mediaType == MediaType.NOVEL || live.mediaType == MediaType.BOOK) {
+                val localSettings = prefs.localBooksSettings.first()
+                val moonUri = localSettings.moonSyncFolderUri?.takeIf { it.isNotBlank() }
+                if (moonUri != null &&
+                    now - lastGlobalMoonAutoSyncMs >= 120_000L &&
+                    repository.getLocalEpubsForMediaOnce(live.id).isNotEmpty()
+                ) {
+                    lastGlobalMoonAutoSyncMs = now
+                    val res = runCatching {
+                        com.omnitrack.app.data.localbooks.MoonReaderSyncParser.syncFromMoonFolder(
+                            context = context,
+                            folderUriString = moonUri,
+                            repository = repository,
+                            preferenceManager = prefs
+                        )
+                    }.getOrNull()
+                    if (res != null && res.matchedBooks > 0) {
+                        prefs.updateLocalBooksSettings { it.copy(moonLastSyncedMs = System.currentTimeMillis()) }
+                    }
+                }
+            }
+
+            // 3. Tracker check for Movies/Shows/Anime/Manga
+            if (live.mediaType == MediaType.MOVIE ||
+                live.mediaType == MediaType.SHOW ||
+                live.mediaType == MediaType.ANIME ||
+                live.mediaType == MediaType.MANGA
+            ) {
+                val latestBeforeTracker = repository.getMediaByIdOnce(live.id) ?: live
+                val trackerMsg = runCatching {
+                    trackerSyncEngine?.syncSingleItemFromNuvioReturn(latestBeforeTracker)
+                }.getOrNull()
+                if (!trackerMsg.isNullOrBlank() && latestBeforeTracker.mediaType == MediaType.MANGA) {
+                    val afterTracker = repository.getMediaByIdOnce(live.id) ?: latestBeforeTracker
+                    if ((afterTracker.totalProgress ?: 0.0) > 0.0 && _realSeasons.value.isEmpty()) {
+                        latestRoomItemCache[afterTracker.id] = afterTracker
+                        activeSeriesFetchKey = null
+                        withContext(Dispatchers.Main) {
+                            launchMangaSeriesFetch(afterTracker)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun syncReturnFromExternalPlayer(onSynced: (String) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = uiState.value.item?.takeIf { it.id > 0L } ?: return@launch
+            val live = repository.getMediaByIdOnce(current.id) ?: current
+            var msg = trackerSyncEngine?.syncSingleItemFromNuvioReturn(live)
+            if (msg.isNullOrBlank()) {
+                // Retry once after a short delay in case Nuvio's scrobble request was still in flight.
+                kotlinx.coroutines.delay(3_500L)
+                val retryLive = repository.getMediaByIdOnce(current.id) ?: live
+                msg = trackerSyncEngine?.syncSingleItemFromNuvioReturn(retryLive)
+            }
+            if (!msg.isNullOrBlank()) {
+                withContext(Dispatchers.Main) {
+                    onSynced(msg)
+                }
+            }
+        }
+    }
+
+    fun syncReturnFromExternalReader(context: android.content.Context, onSynced: (String) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val prefs = preferenceManager
+                ?: runCatching { com.omnitrack.app.OmniTrackApplication.instance.preferenceManager }.getOrNull()
+                ?: return@launch
+            val localSettings = prefs.localBooksSettings.first()
+            val moonUri = localSettings.moonSyncFolderUri?.takeIf { it.isNotBlank() } ?: return@launch
+            if (!localSettings.autoSyncOnReturn) return@launch
+            val res = runCatching {
+                com.omnitrack.app.data.localbooks.MoonReaderSyncParser.syncFromMoonFolder(
+                    context = context,
+                    folderUriString = moonUri,
+                    repository = repository,
+                    preferenceManager = prefs
+                )
+            }.getOrNull() ?: return@launch
+            if (res.matchedBooks > 0) {
+                prefs.updateLocalBooksSettings { it.copy(moonLastSyncedMs = System.currentTimeMillis()) }
+                withContext(Dispatchers.Main) {
+                    onSynced("Synced reading progress from Moon+ Reader Pro")
+                }
+            }
+        }
+    }
+
+    fun syncReturnFromChimanew(context: android.content.Context, onSynced: (String) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = uiState.value.item?.takeIf { it.id > 0L } ?: return@launch
+            val prefs = preferenceManager
+                ?: runCatching { com.omnitrack.app.OmniTrackApplication.instance.preferenceManager }.getOrNull()
+                ?: return@launch
+            val live = repository.getMediaByIdOnce(current.id) ?: current
+            var changed = runCatching {
+                com.omnitrack.app.data.chimanew.ChimanewBridgeManager.syncSingleItemFromInstalledChimanew(
+                    context = context,
+                    item = live,
+                    repository = repository,
+                    preferenceManager = prefs,
+                    forceRefresh = true
+                )
+            }.getOrDefault(false)
+            if (!changed) {
+                kotlinx.coroutines.delay(1_500L)
+                val retryLive = repository.getMediaByIdOnce(current.id) ?: live
+                changed = runCatching {
+                    com.omnitrack.app.data.chimanew.ChimanewBridgeManager.syncSingleItemFromInstalledChimanew(
+                        context = context,
+                        item = retryLive,
+                        repository = repository,
+                        preferenceManager = prefs,
+                        forceRefresh = true
+                    )
+                }.getOrDefault(false)
+            }
+            val refreshed = repository.getMediaByIdOnce(current.id) ?: live
+            val maxLoadedEp = _realEpisodes.value.maxOfOrNull { it.episodeNumber } ?: 0
+            if (changed || _realEpisodes.value.isEmpty() || (refreshed.totalProgress ?: 0.0) > maxLoadedEp.toDouble()) {
+                latestRoomItemCache[refreshed.id] = refreshed
+                enrichmentRepository.clearMangaSeriesCacheFor(refreshed)
+                enrichmentRepository.clearNovelSeriesCacheFor(refreshed)
+                SeriesContentMemoryCache.clearEpisodeCaches()
+                activeSeriesFetchKey = null
+                withContext(Dispatchers.Main) {
+                    if (refreshed.mediaType == MediaType.MANGA) {
+                        launchMangaSeriesFetch(refreshed)
+                    } else if (refreshed.mediaType == MediaType.NOVEL) {
+                        launchNovelSeriesFetch(refreshed)
+                    }
+                }
+            }
+            if (changed) {
+                withContext(Dispatchers.Main) {
+                    onSynced("Synced progress from Chimanew")
+                }
+            }
+        }
+    }
+
+    suspend fun searchOnlineMetadataForLocalEpub(
+        query: String,
+        scope: String = "ALL",
+        onPartialResults: ((List<com.omnitrack.app.data.search.SearchResultItem>) -> Unit)? = null
+    ): List<com.omnitrack.app.data.search.SearchResultItem> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return@withContext emptyList()
+        val searchRepo = com.omnitrack.app.data.search.OmniSearchRepository()
+        val mergeLock = Any()
+        var latestNovels = emptyList<com.omnitrack.app.data.search.SearchResultItem>()
+        var latestBooks = emptyList<com.omnitrack.app.data.search.SearchResultItem>()
+        fun merged(): List<com.omnitrack.app.data.search.SearchResultItem> = synchronized(mergeLock) {
+            (latestNovels + latestBooks)
+                .distinctBy { "${it.mediaType.name}_${it.title.trim().lowercase()}_${it.sourceProvider}" }
+        }
+        val completed = withTimeoutOrNull(6_000L) {
+            when (scope.uppercase()) {
+                "BOOK" -> runCatching {
+                    searchRepo.searchAll(
+                        query = trimmed,
+                        filter = MediaType.BOOK,
+                        onPartialResults = { partial ->
+                            synchronized(mergeLock) { latestBooks = partial }
+                            onPartialResults?.invoke(merged())
+                        }
+                    )
+                }.getOrDefault(emptyList())
+                "LN", "WN" -> runCatching {
+                    searchRepo.searchAll(
+                        query = trimmed,
+                        filter = MediaType.NOVEL,
+                        onPartialResults = { partial ->
+                            synchronized(mergeLock) { latestNovels = partial }
+                            onPartialResults?.invoke(merged())
+                        }
+                    )
+                }.getOrDefault(emptyList())
+                else -> coroutineScope {
+                    val novelsDef = async {
+                        runCatching {
+                            searchRepo.searchAll(
+                                query = trimmed,
+                                filter = MediaType.NOVEL,
+                                onPartialResults = { partial ->
+                                    synchronized(mergeLock) { latestNovels = partial }
+                                    onPartialResults?.invoke(merged())
+                                }
+                            )
+                        }.getOrDefault(emptyList())
+                    }
+                    val booksDef = async {
+                        runCatching {
+                            searchRepo.searchAll(
+                                query = trimmed,
+                                filter = MediaType.BOOK,
+                                onPartialResults = { partial ->
+                                    synchronized(mergeLock) { latestBooks = partial }
+                                    onPartialResults?.invoke(merged())
+                                }
+                            )
+                        }.getOrDefault(emptyList())
+                    }
+                    val n = novelsDef.await()
+                    val b = booksDef.await()
+                    synchronized(mergeLock) {
+                        latestNovels = n
+                        latestBooks = b
+                    }
+                    merged()
+                }
+            }
+        }
+        completed ?: merged()
+    }
+
+    fun applyOnlineMetadataToLocalEntry(
+        result: com.omnitrack.app.data.search.SearchResultItem,
+        onDone: () -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = uiState.value.item?.takeIf { it.id > 0L } ?: return@launch
+            val live = repository.getMediaByIdOnce(current.id) ?: current
+            val prefs = preferenceManager
+                ?: runCatching { com.omnitrack.app.OmniTrackApplication.instance.preferenceManager }.getOrNull()
+            val useArtPriority = prefs?.localBooksSettings?.firstOrNull()?.useArtworkPriorityForLocalBooks ?: true
+            val resolvedCover = if (useArtPriority && result.coverUrl.isNotBlank()) {
+                result.coverUrl
+            } else {
+                live.coverUrl.ifBlank { result.coverUrl }
+            }
+            val nextMediaType = if (result.mediaType == MediaType.BOOK || result.mediaType == MediaType.NOVEL) {
+                result.mediaType
+            } else {
+                live.mediaType
+            }
+            val updated = live.copy(
+                title = result.title.ifBlank { live.title },
+                nativeTitle = result.nativeTitle,
+                mediaType = nextMediaType,
+                synopsis = result.synopsis?.takeIf { it.isNotBlank() },
+                coverUrl = resolvedCover,
+                bannerUrl = result.bannerUrl,
+                customCoverPath = null,
+                customBannerPath = null,
+                clearartUrl = null,
+                releaseYear = result.releaseYear,
+                communityScore = result.communityScore,
+                totalProgress = result.totalProgress,
+                bookAuthor = result.bookAuthor,
+                isbn = result.isbn,
+                platform = result.platform,
+                originCountry = result.originCountry,
+                anilistId = result.anilistId,
+                malId = result.malId,
+                bangumiId = result.bangumiId,
+                hardcoverId = result.hardcoverId,
+                openLibraryId = result.openLibraryId,
+                mangaUpdatesId = result.mangaUpdatesId,
+                tmdbId = result.tmdbId,
+                imdbId = result.imdbId,
+                searchAliases = result.searchAliases,
+                isCustomEntry = false,
+                lastUpdated = System.currentTimeMillis()
+            )
+            // Evict all stale caches & reset aux flows so the Details page refreshes cleanly
+            DetailAuxMemoryCache.cache.remove("id_${updated.id}")
+            DetailAuxMemoryCache.getCacheKey(live)?.let { DetailAuxMemoryCache.cache.remove(it) }
+            live.anilistId?.let { DetailAuxMemoryCache.cache.remove("anilist_${live.mediaType}_$it") }
+            live.malId?.let { DetailAuxMemoryCache.cache.remove("mal_${live.mediaType}_$it") }
+            SeriesContentMemoryCache.clearEpisodeCaches()
+            enrichmentRepository.clearNovelSeriesCacheFor(live)
+            enrichmentRepository.clearNovelSeriesCacheFor(updated)
+            loadedAuxKeys.removeAll { it.startsWith("${updated.id}_") }
+            enrichedKeys.remove("id_${updated.id}")
+            activeSeriesFetchKey = null
+
+            _englishTitle.value = null
+            _romajiTitle.value = null
+            _bookDetailMeta.value = BookDetailMeta()
+            _novelDetailMeta.value = NovelDetailMeta()
+            _tags.value = emptyList()
+            _companies.value = emptyList()
+            _reviews.value = emptyList()
+            _recommendations.value = emptyList()
+            _animeCharacters.value = emptyList()
+            _animeStaff.value = emptyList()
+            _animeRelations.value = emptyList()
+            _externalLinks.value = emptyList()
+            _heroClearLogoUrl.value = null
+            _realSeasons.value = emptyList()
+            _episodesBySeason.value = emptyMap()
+            _realEpisodes.value = emptyList()
+            _discussionComments.value = emptyList()
+            _activeDiscussionAniListId.value = null
+
+            repository.updateMedia(updated)
+            latestRoomItemCache[updated.id] = updated
+            updatePreviewEntity { updated }
+            loadRecommendationsAndReviews(updated, force = true)
+            if (useArtPriority) {
+                maybeEnrich(updated, force = true)
+            }
+            withContext(Dispatchers.Main) {
+                onDone()
+            }
+        }
+    }
+
+    fun assignLocalEpubToVolume(epubUri: String, volumeNumber: Int?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val mediaId = uiState.value.item?.id?.takeIf { it > 0L } ?: return@launch
+            val all = repository.getLocalEpubsForMediaOnce(mediaId)
+            val target = all.firstOrNull { it.uri == epubUri } ?: return@launch
+            val toUpsert = mutableListOf<com.omnitrack.app.data.db.entity.LocalEpubFileEntity>()
+            if (volumeNumber != null && volumeNumber > 0) {
+                all.filter { it.uri != epubUri && it.volumeNumber == volumeNumber }.forEach { other ->
+                    toUpsert.add(other.copy(volumeNumber = null))
+                }
+                toUpsert.add(
+                    target.copy(
+                        volumeNumber = volumeNumber,
+                        volumeLabel = target.volumeLabel?.takeIf { it.isNotBlank() } ?: "Vol. $volumeNumber",
+                        volumeSortKey = volumeNumber.toFloat()
+                    )
+                )
+            } else {
+                toUpsert.add(target.copy(volumeNumber = null))
+            }
+            repository.upsertLocalEpubs(toUpsert)
+        }
+    }
+
+    fun manuallyLinkSingleEpubToVolume(
+        context: android.content.Context,
+        uri: android.net.Uri,
+        volumeNumber: Int,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val mediaId = ensureLibraryMediaId()
+            if (mediaId <= 0L) {
+                withContext(Dispatchers.Main) { onDone(false) }
+                return@launch
+            }
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val parsed = com.omnitrack.app.data.localbooks.LocalEpubScanner.parseManualEpubForMedia(
+                context = context,
+                uri = uri,
+                mediaId = mediaId
+            )
+            if (parsed == null) {
+                withContext(Dispatchers.Main) { onDone(false) }
+                return@launch
+            }
+            val existing = repository.getLocalEpubsForMediaOnce(mediaId)
+            val toUpsert = mutableListOf<com.omnitrack.app.data.db.entity.LocalEpubFileEntity>()
+            existing.filter { it.uri != parsed.uri && it.volumeNumber == volumeNumber }.forEach { other ->
+                toUpsert.add(other.copy(volumeNumber = null))
+            }
+            toUpsert.add(
+                parsed.copy(
+                    volumeNumber = volumeNumber,
+                    volumeLabel = "Vol. $volumeNumber",
+                    volumeSortKey = volumeNumber.toFloat()
+                )
+            )
+            repository.upsertLocalEpubs(toUpsert)
+            val live = repository.getMediaByIdOnce(mediaId)
+            if (live != null && live.localEpubUri.isNullOrBlank()) {
+                val updated = live.copy(
+                    localEpubUri = parsed.uri,
+                    coverUrl = live.coverUrl.ifBlank { parsed.coverPath.orEmpty() },
+                    lastUpdated = System.currentTimeMillis()
+                )
+                repository.updateMedia(updated)
+                latestRoomItemCache[updated.id] = updated
+            }
+            withContext(Dispatchers.Main) { onDone(true) }
+        }
+    }
+
+    fun manuallyLinkLocalEpubs(
+        context: android.content.Context,
+        uris: List<android.net.Uri>,
+        onDone: (Int) -> Unit = {}
+    ) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val mediaId = ensureLibraryMediaId()
+            if (mediaId <= 0L) return@launch
+            val linked = mutableListOf<com.omnitrack.app.data.db.entity.LocalEpubFileEntity>()
+            for (uri in uris) {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                val parsed = com.omnitrack.app.data.localbooks.LocalEpubScanner.parseManualEpubForMedia(
+                    context = context,
+                    uri = uri,
+                    mediaId = mediaId
+                )
+                if (parsed != null) linked.add(parsed)
+            }
+            if (linked.isNotEmpty()) {
+                repository.upsertLocalEpubs(linked)
+                val live = repository.getMediaByIdOnce(mediaId)
+                if (live != null) {
+                    val firstCover = linked.firstNotNullOfOrNull { it.coverPath }
+                    val updated = live.copy(
+                        localEpubUri = live.localEpubUri?.takeIf { it.isNotBlank() } ?: linked.first().uri,
+                        coverUrl = live.coverUrl.ifBlank { firstCover.orEmpty() },
+                        lastUpdated = System.currentTimeMillis()
+                    )
+                    if (updated != live) {
+                        repository.updateMedia(updated)
+                        latestRoomItemCache[updated.id] = updated
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) {
+                onDone(linked.size)
+            }
+        }
+    }
+
+    fun updateLocalEpubVolumeLabel(uri: String, newLabel: String?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val clean = newLabel?.trim()?.takeIf { it.isNotBlank() }
+            val token = clean?.let { com.omnitrack.app.data.localbooks.LocalEpubScanner.extractVolumeToken(it) }
+            repository.updateLocalEpubVolumeLabel(uri, clean, token?.sortKey)
+        }
+    }
+
+    fun reorderLocalEpubs(orderedUris: List<String>) {
+        if (orderedUris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateLocalEpubSortOrders(orderedUris)
+        }
+    }
+
+    suspend fun getLocalEpubMoveTargets(): List<Pair<Long, String>> = withContext(Dispatchers.IO) {
+        val currentId = uiState.value.item?.id ?: -1L
+        repository.getAllMediaOnce()
+            .filter { it.id != currentId && (it.mediaType == MediaType.NOVEL || it.mediaType == MediaType.BOOK) }
+            .sortedBy { it.title.lowercase() }
+            .map { it.id to it.title }
+    }
+
+    fun moveLocalEpubToMedia(uri: String, targetMediaId: Long, onDone: (String) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentId = uiState.value.item?.id?.takeIf { it > 0L } ?: return@launch
+            repository.reassignSingleLocalEpub(uri, targetMediaId)
+            val remaining = repository.getLocalEpubsForMediaOnce(currentId)
+            val currentLive = repository.getMediaByIdOnce(currentId)
+            if (currentLive != null) {
+                repository.updateMedia(
+                    currentLive.copy(
+                        localEpubUri = remaining.firstOrNull()?.uri,
+                        lastUpdated = System.currentTimeMillis()
+                    )
+                )
+            }
+            val targetLive = repository.getMediaByIdOnce(targetMediaId)
+            if (targetLive != null) {
+                val targetEpubs = repository.getLocalEpubsForMediaOnce(targetMediaId)
+                repository.updateMedia(
+                    targetLive.copy(
+                        localEpubUri = targetLive.localEpubUri?.takeIf { it.isNotBlank() } ?: uri,
+                        totalProgress = targetLive.totalProgress?.takeIf { it > 0.0 } ?: targetEpubs.size.toDouble(),
+                        lastUpdated = System.currentTimeMillis()
+                    )
+                )
+            }
+            withContext(Dispatchers.Main) {
+                onDone(targetLive?.title ?: "target entry")
+            }
+        }
+    }
+
+    private suspend fun syncLocalEpubsForVolumeReadChange(
+        mediaId: Long,
+        volumeNumbers: Set<Int>,
+        markRead: Boolean
+    ) {
+        if (mediaId <= 0L || volumeNumbers.isEmpty() || markRead) return
+        val epubs = repository.getLocalEpubsForMediaOnce(mediaId)
+        epubs.forEachIndexed { idx, epub ->
+            val volNum = epub.volumeNumber?.takeIf { it in 1..999 } ?: (idx + 1)
+            if (volNum in volumeNumbers && (epub.moonProgressPercent ?: 0f) >= 95f) {
+                repository.updateLocalEpubMoonProgress(epub.uri, null)
+            }
+        }
+    }
+
+    fun toggleLocalEpubReadState(volumeIndex: Int, epub: com.omnitrack.app.data.db.entity.LocalEpubFileEntity, markRead: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentId = uiState.value.item?.id?.takeIf { it > 0L } ?: return@launch
+            val volNum = epub.volumeNumber?.takeIf { it in 1..999 } ?: (volumeIndex + 1)
+            val targetSeason = _episodesBySeason.value.entries
+                .firstOrNull { (_, eps) -> eps.any { it.episodeNumber == volNum } }?.key ?: 1
+            repository.setEpisodeWatched(currentId, targetSeason, volNum, markRead)
+            if (!markRead) {
+                repository.updateLocalEpubMoonProgress(epub.uri, null)
+            }
+            val watchedCount = repository.getAllEpisodeProgressOnce(currentId)
+                .filter { it.isWatched }
+                .map { it.episodeNumber }
+                .distinct()
+                .size
+                .toDouble()
+            val live = repository.getMediaByIdOnce(currentId) ?: return@launch
+            val epubCount = repository.getLocalEpubsForMediaOnce(currentId).size.toDouble()
+            val total = live.totalProgress?.takeIf { it > 0.0 } ?: epubCount.takeIf { it > 0.0 }
+            val nextStatus = when {
+                total != null && watchedCount >= total && watchedCount > 0.0 -> TrackingStatus.COMPLETED
+                !markRead && live.status == TrackingStatus.COMPLETED && (total == null || watchedCount < total) -> {
+                    if (watchedCount > 0.0) TrackingStatus.IN_PROGRESS else TrackingStatus.PLAN_TO_TRACK
+                }
+                watchedCount > 0.0 && live.status == TrackingStatus.PLAN_TO_TRACK -> TrackingStatus.IN_PROGRESS
+                else -> live.status
+            }
+            repository.updateMedia(
+                live.copy(
+                    currentProgress = watchedCount,
+                    totalProgress = total,
+                    status = nextStatus,
+                    lastUpdated = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    fun unlinkOnlineMetadataFromLocalEpub(onDone: () -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentId = uiState.value.item?.id?.takeIf { it > 0L } ?: return@launch
+            val live = repository.getMediaByIdOnce(currentId) ?: return@launch
+            val epubs = repository.getLocalEpubsForMediaOnce(currentId)
+            val primary = epubs.firstOrNull()
+            val localTitle = primary?.seriesTitle?.takeIf { it.isNotBlank() } ?: live.title
+            val localCover = epubs.firstNotNullOfOrNull { it.coverPath } ?: ""
+            val localTotal = when {
+                epubs.size > 1 -> epubs.size.toDouble()
+                primary?.chapterCount != null && primary.chapterCount >= 15 -> primary.chapterCount.toDouble()
+                else -> null
+            }
+            val unlinked = live.copy(
+                title = localTitle,
+                nativeTitle = null,
+                coverUrl = localCover,
+                bannerUrl = null,
+                clearartUrl = null,
+                anilistId = null,
+                malId = null,
+                hardcoverId = null,
+                openLibraryId = null,
+                tmdbId = null,
+                imdbId = null,
+                communityScore = null,
+                totalProgress = localTotal,
+                platform = if (epubs.size == 1 && (primary?.chapterCount ?: 0) >= 15) "WEB_NOVEL" else "Local EPUB",
+                lastUpdated = System.currentTimeMillis()
+            )
+            repository.updateMedia(unlinked)
+            latestRoomItemCache[unlinked.id] = unlinked
+            activeSeriesFetchKey = null
+            _realSeasons.value = emptyList()
+            _episodesBySeason.value = emptyMap()
+            _realEpisodes.value = emptyList()
+            withContext(Dispatchers.Main) {
+                onDone()
+            }
+        }
+    }
+
+    fun unlinkLocalEpub(uri: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentId = uiState.value.item?.id?.takeIf { it > 0L } ?: return@launch
+            repository.deleteLocalEpubByUri(uri)
+            val remaining = repository.getLocalEpubsForMediaOnce(currentId)
+            val live = repository.getMediaByIdOnce(currentId) ?: return@launch
+            val nextUri = remaining.firstOrNull()?.uri
+            if (live.localEpubUri != nextUri) {
+                val updated = live.copy(localEpubUri = nextUri, lastUpdated = System.currentTimeMillis())
+                repository.updateMedia(updated)
+                latestRoomItemCache[updated.id] = updated
+            }
+        }
+    }
+
+    fun rememberChimanewMangaId(chimanewMangaId: Long) {
+        if (chimanewMangaId <= 0L) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentId = uiState.value.item?.id?.takeIf { it > 0L } ?: return@launch
+            val live = repository.getMediaByIdOnce(currentId) ?: return@launch
+            if (live.chimanewMangaId != chimanewMangaId) {
+                val updated = live.copy(
+                    chimanewMangaId = chimanewMangaId,
+                    lastUpdated = System.currentTimeMillis()
+                )
+                repository.updateMedia(updated)
+                latestRoomItemCache[updated.id] = updated
+            }
+        }
+    }
+
+    fun clearRememberedChimanewMangaId() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentId = uiState.value.item?.id?.takeIf { it > 0L } ?: return@launch
+            val live = repository.getMediaByIdOnce(currentId) ?: return@launch
+            if (live.chimanewMangaId != null) {
+                val updated = live.copy(
+                    chimanewMangaId = null,
+                    lastUpdated = System.currentTimeMillis()
+                )
+                repository.updateMedia(updated)
+                latestRoomItemCache[updated.id] = updated
+            }
         }
     }
 
@@ -7576,6 +8790,8 @@ class DetailViewModel(
                 }
             }
             repository.updateMedia(updated)
+            latestRoomItemCache[updated.id] = updated
+            updatePreviewEntity { updated }
             trackerSyncEngine?.enqueueProgressUpdate(updated, updated.currentProgress)
         }
     }
@@ -7630,6 +8846,8 @@ class DetailViewModel(
                 }
             }
             repository.updateMedia(updated)
+            latestRoomItemCache[updated.id] = updated
+            updatePreviewEntity { updated }
             trackerSyncEngine?.enqueueProgressUpdate(updated, updated.currentProgress)
         }
     }

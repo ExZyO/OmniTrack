@@ -41,7 +41,7 @@ class OmniTrackApplication : Application(), SingletonImageLoader.Factory {
     }
 
     val database by lazy { OmniTrackDatabase.getDatabase(this) }
-    val repository by lazy { MediaRepository(database.mediaDao(), database.categoryDao(), database.syncQueueDao(), database.episodeProgressDao(), database.vnRouteDao(), database.gameEntryDao(), database.bookEntryDao(), database.bookQuoteDao(), database.comicIssueDao(), database.fanficChapterDao(), database.seasonMetaDao(), database.libraryGroupDao()) }
+    val repository by lazy { MediaRepository(database.mediaDao(), database.categoryDao(), database.syncQueueDao(), database.episodeProgressDao(), database.vnRouteDao(), database.gameEntryDao(), database.bookEntryDao(), database.bookQuoteDao(), database.comicIssueDao(), database.fanficChapterDao(), database.seasonMetaDao(), database.libraryGroupDao(), database.localEpubDao()) }
     val coverCache by lazy { CoverCache(this) }
     val preferenceManager by lazy { PreferenceManager(this) }
     val omniSearchRepository by lazy { OmniSearchRepository() }
@@ -72,6 +72,7 @@ class OmniTrackApplication : Application(), SingletonImageLoader.Factory {
             launch { preferenceManager.customMalClientId.collect { TrackerAccountVerifier.customMalClientId = it } }
             launch { preferenceManager.customSimklClientId.collect { TrackerAccountVerifier.customSimklClientId = it } }
             launch { preferenceManager.customSimklClientSecret.collect { TrackerAccountVerifier.customSimklClientSecret = it } }
+            launch { preferenceManager.customMdblistClientId.collect { TrackerAccountVerifier.customMdblistClientId = it } }
             launch { preferenceManager.preferredTitleLanguage.collect { } }
             launch { preferenceManager.categoryAssignments.collect { } }
             launch { preferenceManager.promptCategoriesOnAdd.collect { } }
@@ -85,6 +86,7 @@ class OmniTrackApplication : Application(), SingletonImageLoader.Factory {
             launch { preferenceManager.fanficNsfwFilterMode.collect { PreferenceManager.cachedFanficNsfwFilterMode = it } }
             launch { preferenceManager.tmdbApiKey.collect { PreferenceManager.cachedTmdbApiKey = it } }
             launch { preferenceManager.mdblistApiKey.collect { PreferenceManager.cachedMdblistApiKey = it } }
+            launch { preferenceManager.mdblistTrackerEnabled.collect { PreferenceManager.cachedMdblistTrackerEnabled = it } }
             launch { preferenceManager.omdbApiKey.collect { PreferenceManager.cachedOmdbApiKey = it } }
             launch { preferenceManager.klipyApiKey.collect { PreferenceManager.cachedKlipyApiKey = it } }
             launch { preferenceManager.steamGridDbApiKey.collect { PreferenceManager.cachedSteamGridDbApiKey = it } }
@@ -99,6 +101,16 @@ class OmniTrackApplication : Application(), SingletonImageLoader.Factory {
             launch { preferenceManager.performanceSettings.collect { } }
             launch { preferenceManager.mediaCategoryPrefs.collect { } }
             launch { preferenceManager.chimanewLibrarySettings.collect { } }
+            launch { preferenceManager.localBooksSettings.collect { } }
+            launch {
+                kotlinx.coroutines.delay(3_000L)
+                runCatching {
+                    com.omnitrack.app.data.localbooks.LocalEpubScanner.upgradeLegacyEpubCoversIfNeeded(
+                        this@OmniTrackApplication,
+                        repository
+                    )
+                }
+            }
             launch { preferenceManager.groupGlobalDefaults.collect { } }
             launch { preferenceManager.perGroupViewSettings.collect { } }
             launch { preferenceManager.watchProviderRegion.collect { } }
@@ -110,7 +122,12 @@ class OmniTrackApplication : Application(), SingletonImageLoader.Factory {
                     )
                 }
             }
-            launch { trackerTokenManager.tokens.collect { TrackerTokenManager.cachedHardcoverToken = it.hardcoverToken.orEmpty() } }
+            launch {
+                trackerTokenManager.tokens.collect { tok ->
+                    TrackerTokenManager.cachedHardcoverToken = tok.hardcoverToken.orEmpty()
+                    PreferenceManager.cachedMdblistAccessToken = tok.mdblistToken.orEmpty()
+                }
+            }
             launch {
                 preferenceManager.themeSettings.collect { themeCfg ->
                     withContext(Dispatchers.Main.immediate) {
@@ -138,7 +155,7 @@ class OmniTrackApplication : Application(), SingletonImageLoader.Factory {
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.25)
+                    .maxSizePercent(context, 0.28)
                     .build()
             }
             .diskCache {
@@ -150,7 +167,7 @@ class OmniTrackApplication : Application(), SingletonImageLoader.Factory {
             .crossfade(true)
             .allowHardware(true)
             .fetcherCoroutineContext(Dispatchers.IO.limitedParallelism(12))
-            .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(4))
+            .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(6))
             .build()
     }
 }

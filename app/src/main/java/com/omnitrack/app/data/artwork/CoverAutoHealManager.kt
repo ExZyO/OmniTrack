@@ -2,14 +2,16 @@ package com.omnitrack.app.data.artwork
 
 import android.content.Context
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import com.omnitrack.app.OmniTrackApplication
 import com.omnitrack.app.data.db.dto.MediaCardSummary
 import com.omnitrack.app.data.db.entity.MediaItemEntity
 import com.omnitrack.app.data.model.MediaType
 import com.omnitrack.app.data.network.NetworkClient
+import com.omnitrack.app.data.preferences.PreferenceManager
 import com.omnitrack.app.data.search.SearchResultItem
 import com.omnitrack.app.util.AppLogger
 import kotlinx.coroutines.CancellationException
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -60,6 +63,34 @@ object CoverAutoHealManager {
 
     private val _healedUrls = MutableStateFlow<Map<String, String>>(emptyMap())
     val healedUrls: StateFlow<Map<String, String>> = _healedUrls.asStateFlow()
+    private val healedUrlsState = mutableStateOf<Map<String, String>>(emptyMap())
+
+    fun clearHealedForItem(
+        url1: String? = null,
+        url2: String? = null,
+        itemKey: String? = null
+    ) {
+        val keysToRemove = buildSet {
+            if (!itemKey.isNullOrBlank()) add(itemKey)
+            url1?.trim()?.takeIf { it.isNotBlank() }?.let { addAll(buildDeadVariants(it)) }
+            url2?.trim()?.takeIf { it.isNotBlank() }?.let { addAll(buildDeadVariants(it)) }
+        }
+        if (keysToRemove.isEmpty()) return
+        var latestMap: Map<String, String> = emptyMap()
+        _healedUrls.update { prev ->
+            val next = if (prev.isEmpty()) prev else prev.filterKeys { it !in keysToRemove }
+            latestMap = next
+            next
+        }
+        healedUrlsState.value = latestMap
+        attemptedKeys.keys.removeAll { key -> keysToRemove.any { key.contains(it) } }
+    }
+
+    fun clearAllHealed() {
+        _healedUrls.value = emptyMap()
+        healedUrlsState.value = emptyMap()
+        attemptedKeys.clear()
+    }
 
     fun itemKey(
         mediaType: MediaType,
@@ -139,6 +170,7 @@ object CoverAutoHealManager {
         itemKey: String?
     ) {
         if (healedUrl.isBlank()) return
+        var latestMap: Map<String, String> = emptyMap()
         _healedUrls.update { prev ->
             val next = HashMap<String, String>(prev.size + deadVariants.size + 1)
             next.putAll(prev)
@@ -150,8 +182,10 @@ object CoverAutoHealManager {
                     next[dead] = healedUrl
                 }
             }
+            latestMap = next
             next
         }
+        healedUrlsState.value = latestMap
     }
 
     fun lookupHealedUrl(
@@ -190,14 +224,12 @@ object CoverAutoHealManager {
         url3: String? = null,
         itemKey: String? = null
     ): String? {
-        val healedFlow = remember(url1, url2, url3, itemKey) {
-            healedUrls
-                .map { map -> lookupHealedUrl(map, url1, url2, url3, itemKey) }
-                .distinctUntilChanged()
+        val healed by remember(url1, url2, url3, itemKey) {
+            derivedStateOf {
+                val map = healedUrlsState.value
+                if (map.isEmpty()) null else lookupHealedUrl(map, url1, url2, url3, itemKey)
+            }
         }
-        val healed by healedFlow.collectAsState(
-            initial = lookupHealedUrl(_healedUrls.value, url1, url2, url3, itemKey)
-        )
         return healed
     }
 
@@ -345,6 +377,25 @@ object CoverAutoHealManager {
 
                     val entity = app.repository.getMediaByIdOnce(mediaId) ?: return@withPermit
                     if (entity.mediaType == MediaType.FANFICTION) return@withPermit
+                    val localBooksSettings = runCatching { app.preferenceManager.localBooksSettings.first() }
+                        .getOrDefault(PreferenceManager.cachedLocalBooksSettings)
+                    val isLocalEpub = !entity.localEpubUri.isNullOrBlank() ||
+                        !entity.localEpubFolderId.isNullOrBlank() ||
+                        entity.platform.equals("Local EPUB", ignoreCase = true)
+                    if (isLocalEpub && !localBooksSettings.useArtworkPriorityForLocalBooks) {
+                        return@withPermit
+                    }
+                    val hasAnyExternalId = entity.anilistId != null ||
+                        entity.malId != null ||
+                        entity.tmdbId != null ||
+                        !entity.vndbId.isNullOrBlank() ||
+                        entity.steamAppId != null ||
+                        !entity.openLibraryId.isNullOrBlank() ||
+                        entity.comicVineId != null ||
+                        !entity.hardcoverId.isNullOrBlank()
+                    if (entity.isCustomEntry && !hasAnyExternalId) {
+                        return@withPermit
+                    }
                     val excludedSet = parseExcludedSources(entity.excludedArtSources)
                     if ("ALL" in excludedSet) return@withPermit
 

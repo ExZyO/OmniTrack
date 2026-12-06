@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release Tag (e.g. v1.0.0)'
+        description: 'Release Tag (optional, e.g. v1.1.0)'
         required: false
         type: string
 
@@ -46,7 +46,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${{ github.ref_name }}"
           else
-            TAG="v1.0.0"
+            TAG="v1.1.0"
           fi
           VERSION_NAME="${TAG#v}"
           echo "tag=$TAG" >> $GITHUB_OUTPUT
@@ -81,17 +81,22 @@ jobs:
           BANGUMI_CLIENT_ID: ${{ secrets.BANGUMI_CLIENT_ID }}
           BANGUMI_CLIENT_SECRET: ${{ secrets.BANGUMI_CLIENT_SECRET }}
           COMICK_CLIENT_ID: ${{ secrets.COMICK_CLIENT_ID }}
+          MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
 
       - name: Prepare Release Artifact & Notes
         run: |
           mkdir -p release-output
           cp app/build/outputs/apk/release/app-release.apk release-output/OmniTrack-${{ steps.release_info.outputs.tag }}.apk
           RELEASE_SHA256=$(sha256sum "release-output/OmniTrack-${{ steps.release_info.outputs.tag }}.apk" | awk '{print $1}')
-          COMMIT_BODY="$(git log -1 --pretty=%b | sed -e '/./,$!d')"
-          if [ -n "$COMMIT_BODY" ]; then
-            printf '%s\n' "$COMMIT_BODY" > release-output/notes.md
+          if [ -s RELEASE_NOTES.md ]; then
+            cp RELEASE_NOTES.md release-output/notes.md
           else
-            printf 'OmniTrack Public release.\n' > release-output/notes.md
+            COMMIT_BODY="$(git log -1 --pretty=%b | sed -e '/./,$!d')"
+            if [ -n "$COMMIT_BODY" ]; then
+              printf '%s\n' "$COMMIT_BODY" > release-output/notes.md
+            else
+              printf 'OmniTrack Public release.\n' > release-output/notes.md
+            fi
           fi
           python3 - "${{ steps.release_info.outputs.tag }}" "${{ github.run_number }}" "$RELEASE_SHA256" <<'PYEOF'
           import json, sys

@@ -161,7 +161,6 @@ import com.omnitrack.app.ui.screens.home.views.HistoryView
 import com.omnitrack.app.ui.screens.home.views.HomeCustomizerSheet
 import com.omnitrack.app.ui.screens.home.views.HomeDashboardView
 import com.omnitrack.app.ui.screens.home.views.LibraryCategorySubFilters
-import com.omnitrack.app.ui.screens.home.views.ReleaseCalendarSheet
 import com.omnitrack.app.ui.screens.home.views.SettingsView
 import com.omnitrack.app.ui.screens.home.views.formatConciseProgress
 import com.omnitrack.app.ui.theme.AccentGold
@@ -204,10 +203,15 @@ fun HomeScreen(
     viewModel: HomeViewModel,
     onItemClick: (Long) -> Unit,
     onOpenGroupDetail: (Long) -> Unit = {},
+    onOpenCalendar: () -> Unit = {},
     onNavigateToArtworkPriority: () -> Unit = {},
     onNavigateToVisualPresentation: () -> Unit = {},
     onNavigateToDetailsPageLayout: () -> Unit = {},
     onNavigateToManageCategories: () -> Unit = {},
+    onNavigateToExternalApps: () -> Unit = {},
+    onNavigateToLocalBooks: () -> Unit = {},
+    onNavigateToChimanewBridge: () -> Unit = {},
+    onNavigateToCatalogAddons: () -> Unit = {},
     onOpenOnboarding: () -> Unit = {},
     onOpenAboutLicenses: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -217,6 +221,12 @@ fun HomeScreen(
     val coroutineScope = rememberCoroutineScope()
     val prefManager = remember(context) { (context.applicationContext as com.omnitrack.app.OmniTrackApplication).preferenceManager }
     val posterStyle by prefManager.posterCardStyle.collectAsState(initial = PosterCardStyle())
+    val catalogAddonsSettings by prefManager.catalogAddonsSettings.collectAsState(
+        initial = com.omnitrack.app.data.preferences.CatalogAddonsSettings()
+    )
+    LaunchedEffect(catalogAddonsSettings) {
+        viewModel.loadCatalogAddonRails(catalogAddonsSettings)
+    }
     val customPosterPattern by prefManager.customPosterUrlPattern.collectAsState(initial = "")
     val mediaCategoryPrefs by prefManager.mediaCategoryPrefs.collectAsState(
         initial = PreferenceManager.cachedMediaCategoryPrefs
@@ -247,6 +257,8 @@ fun HomeScreen(
     val allLibraryGroupMemberships by viewModel.allLibraryGroupMemberships.collectAsState()
     val promptCategoriesOnAdd by prefManager.promptCategoriesOnAdd.collectAsState(initial = PreferenceManager.cachedPromptCategoriesOnAdd)
     val promptGroupOnAdd by prefManager.promptGroupOnAdd.collectAsState(initial = PreferenceManager.cachedPromptGroupOnAdd)
+    val promptCategoriesInQueue by prefManager.promptCategoriesInQueue.collectAsState(initial = PreferenceManager.cachedPromptCategoriesInQueue)
+    val promptGroupInQueue by prefManager.promptGroupInQueue.collectAsState(initial = PreferenceManager.cachedPromptGroupInQueue)
     val libSettings by prefManager.chimanewLibrarySettings.collectAsState(initial = PreferenceManager.cachedChimanewLibrarySettings)
     val groupGlobalDefaults by prefManager.groupGlobalDefaults.collectAsState(initial = PreferenceManager.cachedGroupGlobalDefaults)
     val perfSettings = LocalPerformanceSettings.current
@@ -274,13 +286,12 @@ fun HomeScreen(
     var showUpdateSheet by remember { mutableStateOf(false) }
     var showHomeCustomizerSheet by remember { mutableStateOf(false) }
     var showDiscoverCustomizerSheet by remember { mutableStateOf(false) }
-    var showReleaseCalendarSheet by remember { mutableStateOf(false) }
     var showActivityHeatmapSheet by remember { mutableStateOf(false) }
     var showLibraryFilterSheet by rememberSaveable { mutableStateOf(false) }
     var librarySheetActiveTab by rememberSaveable { mutableIntStateOf(0) }
     var showMultiSelectCategoriesSheet by remember { mutableStateOf(false) }
     var showBatchGroupSheet by remember { mutableStateOf(false) }
-    var pendingOrganizeAdded by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    var pendingOrganizeAdded by remember { mutableStateOf<Triple<Long, String, Boolean>?>(null) }
     var showCustomEntrySheet by remember { mutableStateOf(false) }
     var customEntryInitTitle by remember { mutableStateOf("") }
     var customEntryInitType by remember { mutableStateOf(MediaType.NOVEL) }
@@ -607,10 +618,7 @@ fun HomeScreen(
                         visibleFilterTabs = visibleFilterTabs,
                         fanficNsfwMode = fanficNsfwMode,
                         onItemClick = onItemClick,
-                        onOpenCalendar = {
-                            viewModel.loadReleaseCalendar()
-                            showReleaseCalendarSheet = true
-                        },
+                        onOpenCalendar = onOpenCalendar,
                         onOpenCustomizer = { showHomeCustomizerSheet = true },
                         onOpenHeatmap = { showActivityHeatmapSheet = true },
                         onOpenSearch = {
@@ -643,7 +651,16 @@ fun HomeScreen(
                         onAddSearchResult = { searchItem ->
                             viewModel.addMediaFromSearch(searchItem) { newId ->
                                 if (promptCategoriesOnAdd || promptGroupOnAdd) {
-                                    pendingOrganizeAdded = newId to searchItem.title
+                                    pendingOrganizeAdded = Triple(newId, searchItem.title, false)
+                                }
+                            }
+                        },
+                        onAddFromQueue = { searchItem ->
+                            viewModel.addMediaFromSearch(searchItem) { newId ->
+                                val askCat = promptCategoriesInQueue
+                                val askGrp = promptGroupInQueue
+                                if (askCat || askGrp) {
+                                    pendingOrganizeAdded = Triple(newId, searchItem.title, true)
                                 }
                             }
                         }
@@ -920,7 +937,8 @@ fun HomeScreen(
                             libSettings.filterTrackers.isNotEmpty() ||
                             libSettings.filterIncludeCategoryIds.isNotEmpty() ||
                             libSettings.filterExcludeCategoryIds.isNotEmpty() ||
-                            libSettings.filterGroupsOnly
+                            libSettings.filterGroupsOnly ||
+                            libSettings.filterLocalEpubsOnly
                     }
                     val scrollerSortMode = remember(libSettings.sortOption) {
                         when (libSettings.sortOption) {
@@ -1270,6 +1288,20 @@ fun HomeScreen(
                                     else -> (maxWidth / posterStyle.widthDp.dp).toInt().coerceAtLeast(2)
                                 }
                                 val isDense = resolvedCols >= 4 && !posterStyle.isLandscape
+                                val groupById = remember(allLibraryGroups) { allLibraryGroups.associateBy { it.id } }
+                                val groupIdsByMediaId = remember(allLibraryGroupMemberships) {
+                                    allLibraryGroupMemberships
+                                        .groupBy({ it.mediaId }, { it.groupId })
+                                        .mapValues { it.value.toSet() }
+                                }
+                                val orderedMembersByGroupId = remember(allLibraryGroupMemberships) {
+                                    allLibraryGroupMemberships
+                                        .groupBy { it.groupId }
+                                        .mapValues { (_, list) -> list.sortedWith(compareBy({ it.sortOrder }, { it.addedAtMs })) }
+                                }
+                                val summaryById = remember(uiState.allMediaSummaries) {
+                                    uiState.allMediaSummaries.associateBy { it.id }
+                                }
 
                                 HorizontalPager(
                                     state = pagerState,
@@ -1346,21 +1378,6 @@ fun HomeScreen(
                                         }
                                     }
 
-                                    val groupById = remember(allLibraryGroups) { allLibraryGroups.associateBy { it.id } }
-                                    val groupIdsByMediaId = remember(allLibraryGroupMemberships) {
-                                        allLibraryGroupMemberships
-                                            .groupBy({ it.mediaId }, { it.groupId })
-                                            .mapValues { it.value.toSet() }
-                                    }
-                                    val orderedMembersByGroupId = remember(allLibraryGroupMemberships) {
-                                        allLibraryGroupMemberships
-                                            .groupBy { it.groupId }
-                                            .mapValues { (_, list) -> list.sortedWith(compareBy({ it.sortOrder }, { it.addedAtMs })) }
-                                    }
-                                    val summaryById = remember(uiState.allMediaSummaries) {
-                                        uiState.allMediaSummaries.associateBy { it.id }
-                                    }
-
                                     val (pageGroupModels, pageLooseItems) = remember(
                                         displayedItems,
                                         allLibraryGroups,
@@ -1387,17 +1404,32 @@ fun HomeScreen(
                                                 null
                                             } else {
                                                 val orderedCoverMembers = (if (matchingMembersInTab.isNotEmpty() && !isAllTab) matchingMembersInTab else members)
-                                                val previewCovers = orderedCoverMembers.take(4).mapNotNull { m ->
-                                                    val s = summaryById[m.mediaId] ?: return@mapNotNull null
-                                                    (s.customCoverPath?.takeIf { it.isNotBlank() } ?: s.coverUrl).takeIf { it.isNotBlank() }
+                                                val previewSummaries = orderedCoverMembers.mapNotNull { m -> summaryById[m.mediaId] }.take(4)
+                                                val previewItems = previewSummaries.map { s ->
+                                                    com.omnitrack.app.ui.components.LibraryGroupPreviewItem(
+                                                        coverUrl = com.omnitrack.app.data.artwork.ArtworkModelResolver.preferredCover(s).takeIf { it.isNotBlank() },
+                                                        title = s.title,
+                                                        author = s.bookAuthor,
+                                                        mediaType = s.mediaType,
+                                                        isCustomEntry = s.isCustomEntry,
+                                                        localEpubUri = s.localEpubUri,
+                                                        platform = s.platform,
+                                                        fanficFandom = s.fanficPrimaryFandom,
+                                                        fanficSiteCode = s.fanficSourceSite,
+                                                        fanficRating = s.fanficRating,
+                                                        fanficWordCount = s.fanficWordCount,
+                                                        fanficIsCrossover = s.fanficIsCrossover
+                                                    )
                                                 }
+                                                val previewCovers = previewItems.mapNotNull { it.coverUrl }
                                                 val countForTab = if (isAllTab) members.size else matchingMembersInTab.size
                                                 LibraryGroupCardModel(
                                                     groupId = g.id,
                                                     name = g.name,
                                                     itemCount = countForTab,
                                                     previewCoverUrls = previewCovers,
-                                                    updatedAtMs = g.updatedAtMs
+                                                    updatedAtMs = g.updatedAtMs,
+                                                    previewItems = previewItems
                                                 )
                                             }
                                         }
@@ -1638,7 +1670,16 @@ fun HomeScreen(
                         onAddMedia = { searchItem ->
                             viewModel.addMediaFromSearch(searchItem) { newId ->
                                 if (promptCategoriesOnAdd || promptGroupOnAdd) {
-                                    pendingOrganizeAdded = newId to searchItem.title
+                                    pendingOrganizeAdded = Triple(newId, searchItem.title, false)
+                                }
+                            }
+                        },
+                        onAddFromQueue = { searchItem ->
+                            viewModel.addMediaFromSearch(searchItem) { newId ->
+                                val askCat = promptCategoriesInQueue
+                                val askGrp = promptGroupInQueue
+                                if (askCat || askGrp) {
+                                    pendingOrganizeAdded = Triple(newId, searchItem.title, true)
                                 }
                             }
                         },
@@ -1718,6 +1759,10 @@ fun HomeScreen(
                         onNavigateToVisualPresentation = onNavigateToVisualPresentation,
                         onNavigateToDetailsPageLayout = onNavigateToDetailsPageLayout,
                         onNavigateToManageCategories = onNavigateToManageCategories,
+                        onNavigateToExternalApps = onNavigateToExternalApps,
+                        onNavigateToLocalBooks = onNavigateToLocalBooks,
+                        onNavigateToChimanewBridge = onNavigateToChimanewBridge,
+                        onNavigateToCatalogAddons = onNavigateToCatalogAddons,
                         onOpenHomeCustomizer = { showHomeCustomizerSheet = true },
                         onOpenDiscoverCustomizer = { showDiscoverCustomizerSheet = true },
                         onOpenFanficSites = {
@@ -1858,65 +1903,6 @@ fun HomeScreen(
             )
         }
 
-        if (showReleaseCalendarSheet) {
-            ReleaseCalendarSheet(
-                releases = calendarReleases,
-                isLoading = isLoadingCalendar,
-                onRefresh = { viewModel.loadReleaseCalendar(force = true) },
-                onLoadMonthWindow = { viewModel.loadReleaseCalendar(force = false, daysAhead = 35) },
-                onOpenLocalMedia = { localId ->
-                    showReleaseCalendarSheet = false
-                    onItemClick(localId)
-                },
-                onPreviewRelease = { rel ->
-                    showReleaseCalendarSheet = false
-                    EphemeralPreviewHolder.previewItem = com.omnitrack.app.data.search.SearchResultItem(
-                        title = rel.title,
-                        coverUrl = rel.coverUrl,
-                        mediaType = rel.mediaType,
-                        sourceProvider = calendarSourceLabel(rel.mediaType),
-                        anilistId = rel.anilistId,
-                        malId = rel.malId,
-                        tmdbId = rel.tmdbId,
-                        imdbId = rel.imdbId,
-                        vndbId = rel.vndbId,
-                        steamAppId = rel.steamAppId,
-                        igdbId = rel.igdbId,
-                        hardcoverId = rel.hardcoverId,
-                        mangadexId = rel.mangadexId,
-                        metronId = rel.metronId,
-                        comicPublisher = if (rel.mediaType == MediaType.COMIC) rel.formatLabel else null
-                    ).toMediaItemEntity()
-                    onItemClick(-1L)
-                },
-                onAddRelease = { rel ->
-                    val draft = com.omnitrack.app.data.search.SearchResultItem(
-                        title = rel.title,
-                        coverUrl = rel.coverUrl,
-                        mediaType = rel.mediaType,
-                        sourceProvider = calendarSourceLabel(rel.mediaType),
-                        anilistId = rel.anilistId,
-                        malId = rel.malId,
-                        tmdbId = rel.tmdbId,
-                        imdbId = rel.imdbId,
-                        vndbId = rel.vndbId,
-                        steamAppId = rel.steamAppId,
-                        igdbId = rel.igdbId,
-                        hardcoverId = rel.hardcoverId,
-                        mangadexId = rel.mangadexId,
-                        metronId = rel.metronId,
-                        comicPublisher = if (rel.mediaType == MediaType.COMIC) rel.formatLabel else null
-                    )
-                    viewModel.addMediaFromSearch(draft) { newId ->
-                        if (promptCategoriesOnAdd || promptGroupOnAdd) {
-                            pendingOrganizeAdded = newId to draft.title
-                        }
-                    }
-                },
-                onDismiss = { showReleaseCalendarSheet = false }
-            )
-        }
-
         if (showActivityHeatmapSheet) {
             ActivityHeatmapSheet(
                 watchedTimestamps90d = watchedTimestamps90d,
@@ -2021,6 +2007,9 @@ fun HomeScreen(
                 onToggleGroupsOnly = { enabled ->
                     coroutineScope.launch { prefManager.setFilterGroupsOnly(enabled) }
                 },
+                onToggleLocalEpubsOnly = { enabled ->
+                    coroutineScope.launch { prefManager.setFilterLocalEpubsOnly(enabled) }
+                },
                 onSelectGroupCardStyle = { style ->
                     coroutineScope.launch { prefManager.setLibraryGroupCardStyle(style) }
                 },
@@ -2034,6 +2023,14 @@ fun HomeScreen(
                 promptGroupOnAdd = promptGroupOnAdd,
                 onTogglePromptGroupOnAdd = { enabled ->
                     coroutineScope.launch { prefManager.setPromptGroupOnAdd(enabled) }
+                },
+                promptCategoriesInQueue = promptCategoriesInQueue,
+                onTogglePromptCategoriesInQueue = { enabled ->
+                    coroutineScope.launch { prefManager.setPromptCategoriesInQueue(enabled) }
+                },
+                promptGroupInQueue = promptGroupInQueue,
+                onTogglePromptGroupInQueue = { enabled ->
+                    coroutineScope.launch { prefManager.setPromptGroupInQueue(enabled) }
                 },
                 onOpenManageCategories = {
                     onNavigateToManageCategories()
@@ -2205,6 +2202,27 @@ fun HomeScreen(
                     isLibraryMultiSelect = false
                     selectedLibraryIds = emptySet()
                 },
+                onUnlinkOnlineMetadata = if (uiState.allMediaSummaries.any {
+                        it.id in selectedLibraryIds &&
+                            (it.mediaType == MediaType.NOVEL ||
+                                it.mediaType == MediaType.BOOK ||
+                                it.platform.equals("Local EPUB", ignoreCase = true))
+                    }
+                ) {
+                    {
+                        val ids = selectedLibraryIds
+                        viewModel.batchUnlinkOnlineMetadata(ids) { count ->
+                            val msg = if (count > 0) {
+                                "Unlinked online metadata from $count ${if (count == 1) "entry" else "entries"}"
+                            } else {
+                                "No selected entries had linked online metadata"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                        isLibraryMultiSelect = false
+                        selectedLibraryIds = emptySet()
+                    }
+                } else null,
                 onDeleteSelected = {
                     if (selectedLibraryIds.isNotEmpty()) {
                         showBatchDeleteConfirm = true
@@ -2378,25 +2396,36 @@ fun HomeScreen(
             )
         }
 
-        pendingOrganizeAdded?.let { (addedMediaId, addedTitle) ->
+        pendingOrganizeAdded?.let { (addedMediaId, addedTitle, isFromQueue) ->
+            val showCats = if (isFromQueue) promptCategoriesInQueue else promptCategoriesOnAdd
+            val showGrps = if (isFromQueue) promptGroupInQueue else promptGroupOnAdd
             AddToLibraryOrganizeSheet(
                 entryTitle = addedTitle,
-                showCategoriesSection = promptCategoriesOnAdd,
-                showGroupSection = promptGroupOnAdd,
+                showCategoriesSection = showCats,
+                showGroupSection = showGrps,
                 categories = allCategories,
                 initialCategoryIds = categoryAssignments[addedMediaId].orEmpty(),
                 groups = allLibraryGroups,
                 initialGroupIds = allLibraryGroupMemberships.filter { it.mediaId == addedMediaId }.map { it.groupId }.toSet(),
                 dismissLabel = "Skip",
+                isFromDiscoveryQueue = isFromQueue,
+                promptCategoriesInQueue = promptCategoriesInQueue,
+                promptGroupInQueue = promptGroupInQueue,
+                onTogglePromptCategoriesInQueue = if (isFromQueue) { enabled ->
+                    coroutineScope.launch { prefManager.setPromptCategoriesInQueue(enabled) }
+                } else null,
+                onTogglePromptGroupInQueue = if (isFromQueue) { enabled ->
+                    coroutineScope.launch { prefManager.setPromptGroupInQueue(enabled) }
+                } else null,
                 onCreateCategory = { name, cb -> viewModel.createCategory(name, cb) },
                 onCreateGroup = { name, cb -> viewModel.createLibraryGroup(name, cb) },
                 onConfirm = { chosenCats, chosenGroupIds ->
-                    if (promptCategoriesOnAdd) {
+                    if (showCats) {
                         coroutineScope.launch {
                             prefManager.setMediaCategories(addedMediaId, chosenCats)
                         }
                     }
-                    if (promptGroupOnAdd) {
+                    if (showGrps) {
                         viewModel.setMediaGroups(addedMediaId, chosenGroupIds)
                     }
                     pendingOrganizeAdded = null
@@ -2545,7 +2574,8 @@ private fun HomeTabContent(
     onNavigateToCustomCategory: (Long) -> Unit,
     onNavigateToDiscover: () -> Unit,
     onNavigateToHistory: () -> Unit,
-    onAddSearchResult: (SearchResultItem) -> Unit = { viewModel.addMediaFromSearch(it) }
+    onAddSearchResult: (SearchResultItem) -> Unit = { viewModel.addMediaFromSearch(it) },
+    onAddFromQueue: ((SearchResultItem) -> Unit)? = null
 ) {
     HomeDashboardView(
         allMedia = allMedia,
@@ -2566,6 +2596,7 @@ private fun HomeTabContent(
         onMarkCompleted = { viewModel.markCompleted(it) },
         onSetStatus = { summary, status -> viewModel.setMediaStatus(summary, status) },
         onAddSearchItem = { onAddSearchResult(it) },
+        onAddFromQueue = onAddFromQueue,
         onRequestDiscoverShelf = { rowKey ->
             viewModel.loadHomeDiscoverShelf(rowKey, tmdbKey)
         },
@@ -2583,7 +2614,7 @@ private fun HomeTabContent(
         homeListState = homeListState,
         posterStyle = posterStyle,
         isInitialLoading = isInitialLoading,
-        isRefreshing = isLoadingTrending || isLoadingCalendar,
+        isRefreshing = false,
         onRefresh = {
             viewModel.loadHomeTrending(force = true)
             viewModel.loadReleaseCalendar(force = true)
@@ -2646,6 +2677,9 @@ private fun computeLibraryTabItems(
 
     // Phase A: Scope, media subtype, tracker & category filters (evaluated BEFORE status so multi-season statuses merge!)
     val baseScopeMatches = allSummaries.filter { item ->
+        if (libSettings.filterLocalEpubsOnly && item.localEpubUri.isNullOrBlank()) {
+            return@filter false
+        }
         if (item.mediaType == MediaType.FANFICTION && com.omnitrack.app.ui.components.shouldHideFanficItem(item.fanficRating, fanficNsfwMode)) {
             return@filter false
         }
@@ -2770,6 +2804,7 @@ private fun computeLibraryTabItems(
         if (searchQuery.isNotBlank()) {
             val matched = item.title.contains(searchQuery, ignoreCase = true) ||
                 item.nativeTitle?.contains(searchQuery, ignoreCase = true) == true ||
+                item.searchAliases?.contains(searchQuery, ignoreCase = true) == true ||
                 item.bookAuthor?.contains(searchQuery, ignoreCase = true) == true ||
                 item.studioOrNetwork?.contains(searchQuery, ignoreCase = true) == true ||
                 item.comicPublisher?.contains(searchQuery, ignoreCase = true) == true ||
@@ -3118,6 +3153,25 @@ private fun LibraryListRow(
                     ratingCode = item.fanficRating,
                     wordCount = item.fanficWordCount,
                     isCrossover = item.fanficIsCrossover,
+                    compact = true
+                )
+            } else if (!hasThumbImg && com.omnitrack.app.ui.components.shouldUseEditorialCoverFallback(
+                    mediaType = item.mediaType,
+                    isCustomEntry = item.isCustomEntry,
+                    localEpubUri = item.localEpubUri,
+                    platform = item.platform
+                )
+            ) {
+                com.omnitrack.app.ui.components.EditorialTypographicCover(
+                    title = item.title,
+                    author = item.bookAuthor,
+                    badgeLabel = com.omnitrack.app.ui.components.resolveEditorialCoverBadge(
+                        mediaType = item.mediaType,
+                        isCustomEntry = item.isCustomEntry,
+                        localEpubUri = item.localEpubUri,
+                        platform = item.platform
+                    ),
+                    footerLabel = item.mediaType.displayName,
                     compact = true
                 )
             } else {

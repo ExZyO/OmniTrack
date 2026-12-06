@@ -4,9 +4,11 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.WindowInsets
@@ -34,6 +37,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -93,6 +97,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -143,7 +148,10 @@ import com.omnitrack.app.ui.components.BackgroundMode
 import com.omnitrack.app.ui.components.ChapterStepper
 import com.omnitrack.app.ui.components.CoverGlowBox
 import com.omnitrack.app.ui.components.CustomEntryEditorSheet
+import com.omnitrack.app.ui.components.EditorialTypographicCover
 import com.omnitrack.app.ui.components.FanficTypographicCover
+import com.omnitrack.app.ui.components.resolveEditorialCoverBadge
+import com.omnitrack.app.ui.components.shouldUseEditorialCoverFallback
 import com.omnitrack.app.ui.components.FanficWebViewSheet
 import com.omnitrack.app.ui.components.FullScreenCoverViewerDialog
 import com.omnitrack.app.ui.components.featherArtwork
@@ -191,6 +199,13 @@ import com.omnitrack.app.ui.screens.detail.components.SeasonEpisodesSection
 import com.omnitrack.app.ui.screens.detail.components.ScoreRatingSheet
 import com.omnitrack.app.ui.screens.detail.components.statusColor
 import android.widget.Toast
+import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.omnitrack.app.data.launcher.ExternalAppLauncher
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
@@ -293,7 +308,7 @@ private sealed class DetailNavStep {
 private fun formatReadablePlatformBadge(raw: String?): String? {
     val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
     return when (clean.uppercase()) {
-        "WEB_NOVEL" -> "Web Novel"
+        "WEB_NOVEL" -> "Webnovel"
         "LIGHT_NOVEL" -> "Light Novel"
         "TV_SHORT" -> "TV Short"
         "ONE_SHOT" -> "One Shot"
@@ -372,6 +387,93 @@ fun DetailScreen(
     }
 
     val item = uiState.item
+    val localEpubFiles by viewModel.localEpubFiles.collectAsState()
+    val localBooksSettings by prefManager.localBooksSettings.collectAsState(
+        initial = com.omnitrack.app.data.preferences.LocalBooksSettings()
+    )
+    val localEpubByVolumeNumber = remember(localEpubFiles) {
+        buildMap<Int, com.omnitrack.app.data.db.entity.LocalEpubFileEntity> {
+            // Pass 1: explicit volume numbers take priority
+            localEpubFiles.forEach { epub ->
+                val explicitVol = epub.volumeNumber?.takeIf { it in 1..999 }
+                if (explicitVol != null) putIfAbsent(explicitVol, epub)
+            }
+            // Pass 2: positional fallback for unnumbered EPUBs
+            localEpubFiles.forEachIndexed { idx, epub ->
+                if (epub.volumeNumber == null || epub.volumeNumber !in 1..999) {
+                    putIfAbsent(idx + 1, epub)
+                }
+            }
+        }
+    }
+    var showLinkOnlineMetadataSheet by remember { mutableStateOf(false) }
+    var linkEpubTargetVolume by remember { mutableStateOf<Int?>(null) }
+    val volumeEpubPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val targetVol = linkEpubTargetVolume
+        if (uri != null && targetVol != null) {
+            linkEpubTargetVolume = null
+            viewModel.manuallyLinkSingleEpubToVolume(context, uri, targetVol) { ok ->
+                Toast.makeText(
+                    context,
+                    if (ok) "Linked EPUB to Volume $targetVol" else "Could not link EPUB",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+    var chimanewDuplicateCopies by remember {
+        mutableStateOf<List<com.omnitrack.app.data.chimanew.ChimanewSourceCopy>>(emptyList())
+    }
+    val manualEpubPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.manuallyLinkLocalEpubs(context, uris) { count ->
+                if (count > 0) {
+                    Toast.makeText(
+                        context,
+                        "Linked $count EPUB ${if (count == 1) "file" else "files"}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+    val detailLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(detailLifecycleOwner, item?.id) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val activeId = item?.id ?: -1L
+                if (activeId > 0L && ExternalAppLauncher.consumePendingNuvioReturn(activeId)) {
+                    viewModel.syncReturnFromExternalPlayer { msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+                if (activeId > 0L && ExternalAppLauncher.consumePendingReaderReturn(activeId)) {
+                    viewModel.syncReturnFromExternalReader(context) { msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+                if (activeId > 0L && ExternalAppLauncher.consumePendingChimanewReturn(activeId)) {
+                    viewModel.syncReturnFromChimanew(context) { msg ->
+                        if (msg.isNotBlank()) {
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        }
+        detailLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { detailLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(item?.id, uiState.isPreviewMode) {
+        val activeId = item?.id ?: -1L
+        if (activeId > 0L && !uiState.isPreviewMode) {
+            viewModel.autoSyncOnDetailsOpen(context)
+        }
+    }
     LaunchedEffect(item?.id, item?.tmdbId, item?.imdbId, item?.title, watchRegionPref) {
         item?.let { viewModel.loadWatchProvidersAndAwards(it, watchRegionPref) }
     }
@@ -980,8 +1082,10 @@ fun DetailScreen(
             }
             val supportsFanficPullRefresh = item.mediaType == MediaType.FANFICTION ||
                 (item.mediaType == MediaType.NOVEL && !item.fanficSourceUrl.isNullOrBlank())
+            val supportsPullRefresh = supportsFanficPullRefresh || (item.id > 0L && !uiState.isPreviewMode)
+            val isPullRefreshingDetails by viewModel.isPullRefreshingDetails.collectAsState()
             val detailStretchPx: () -> Float = {
-                if (!animateHeroScroll || supportsFanficPullRefresh) 0f else heroStretchState.stretchPx
+                if (!animateHeroScroll || supportsPullRefresh) 0f else heroStretchState.stretchPx
             }
 
             val openAuthorOnTap: (String, String?) -> Unit = { rawName, roleHint ->
@@ -1260,7 +1364,136 @@ fun DetailScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                         } else {
-                            Spacer(modifier = Modifier.height(if (hasBackdrop) (-12).dp else 8.dp))
+                            Spacer(modifier = Modifier.height(if (hasBackdrop) 4.dp else 8.dp))
+                        }
+
+                        // Contextual External Quick-Launch (Watch in Nuvio / Read in Chimanew / Read in Moon+ Reader)
+                        val showExternalLaunchButton by prefManager.showExternalLaunchButton.collectAsState(initial = false)
+                        val bestLocalEpub = remember(localEpubFiles, uiState.watchedEpisodes) {
+                            val watchedVols = uiState.watchedEpisodes.map { it.second }.toSet()
+                            ExternalAppLauncher.selectBestLocalEpub(localEpubFiles, watchedVols)
+                        }
+                        val launchAction = remember(item.id, item.mediaType, item.localEpubUri, showExternalLaunchButton, bestLocalEpub) {
+                            if (!showExternalLaunchButton) null
+                            else {
+                                val base = ExternalAppLauncher.primaryLaunchAction(context, item)
+                                if (base != null &&
+                                    (base.kind == ExternalAppLauncher.LaunchKind.MOON_READER || base.kind == ExternalAppLauncher.LaunchKind.EPUB_CHOOSER) &&
+                                    localEpubFiles.size > 1
+                                ) {
+                                    val volLabel = bestLocalEpub?.volumeLabel?.takeIf { it.isNotBlank() }
+                                        ?: bestLocalEpub?.volumeNumber?.let { "Vol. $it" }
+                                    if (volLabel != null) {
+                                        val suffix = if (base.kind == ExternalAppLauncher.LaunchKind.MOON_READER) "in Moon+ Reader" else ""
+                                        base.copy(label = "Read $volLabel $suffix".trim())
+                                    } else base
+                                } else base
+                            }
+                        }
+                        if (launchAction != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
+                                    .padding(top = 8.dp, bottom = 12.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (launchAction.kind == ExternalAppLauncher.LaunchKind.CHIMANEW) {
+                                                    coroutineScope.launch {
+                                                        if (item.chimanewMangaId == null) {
+                                                            val copies = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                                com.omnitrack.app.data.chimanew.ChimanewBridgeManager
+                                                                    .getDuplicateCopiesForMedia(context, item.id)
+                                                            }
+                                                            if (copies.size > 1) {
+                                                                chimanewDuplicateCopies = copies
+                                                                return@launch
+                                                            }
+                                                        }
+                                                        val ok = ExternalAppLauncher.launchInChimanewAsync(
+                                                            context = context,
+                                                            item = item,
+                                                            onResolvedMangaId = { resolvedId ->
+                                                                viewModel.rememberChimanewMangaId(resolvedId)
+                                                            }
+                                                        )
+                                                        if (!ok) {
+                                                            Toast.makeText(
+                                                                context,
+                                                                "Could not open ${launchAction.label}",
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
+                                                        }
+                                                    }
+                                                    return@combinedClickable
+                                                }
+                                                val ok = if ((launchAction.kind == ExternalAppLauncher.LaunchKind.MOON_READER ||
+                                                        launchAction.kind == ExternalAppLauncher.LaunchKind.EPUB_CHOOSER) &&
+                                                    bestLocalEpub != null
+                                                ) {
+                                                    ExternalAppLauncher.launchEpubUri(
+                                                        context = context,
+                                                        uriString = bestLocalEpub.uri,
+                                                        preferMoonReader = localBooksSettings.preferMoonReader,
+                                                        mediaId = item.id
+                                                    )
+                                                } else {
+                                                    ExternalAppLauncher.launch(context, item, launchAction.kind)
+                                                }
+                                                if (!ok) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Could not open ${launchAction.label}",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            },
+                                            onLongClick = {
+                                                if (launchAction.kind == ExternalAppLauncher.LaunchKind.CHIMANEW) {
+                                                    val copies = com.omnitrack.app.data.chimanew.ChimanewBridgeManager
+                                                        .getDuplicateCopiesForMedia(context, item.id)
+                                                    if (copies.isNotEmpty()) {
+                                                        chimanewDuplicateCopies = copies
+                                                    } else if (item.chimanewMangaId != null) {
+                                                        viewModel.clearRememberedChimanewMangaId()
+                                                        Toast.makeText(
+                                                            context,
+                                                            "Cleared remembered Chimanew source",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                }
+                                            }
+                                        )
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                                ) {
+                                    Icon(
+                                        imageVector = when (launchAction.kind) {
+                                            ExternalAppLauncher.LaunchKind.NUVIO -> Icons.Default.PlayArrow
+                                            else -> Icons.Default.AutoStories
+                                        },
+                                        contentDescription = null,
+                                        tint = TextPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = launchAction.label,
+                                        color = TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
                         }
 
                         // 2. Overview (Seamless Synopsis with bidirectional overflow-aware toggle)
@@ -1272,6 +1505,63 @@ fun DetailScreen(
                                 vnSpoilerLevel = vnSpoilerLevel
                             )
                             Spacer(modifier = Modifier.height(14.dp))
+                        }
+
+                        // Local EPUB Volumes (synced with Moon+ Reader Pro) + Manual EPUB & Online Metadata Linking
+                        if (localEpubFiles.isNotEmpty() ||
+                            (!uiState.isPreviewMode && (item.mediaType == MediaType.NOVEL || item.mediaType == MediaType.BOOK))
+                        ) {
+                            val hasOnlineMeta = item.anilistId != null ||
+                                item.malId != null ||
+                                !item.hardcoverId.isNullOrBlank() ||
+                                !item.openLibraryId.isNullOrBlank()
+                            val watchedVolSet = remember(uiState.watchedEpisodes) {
+                                uiState.watchedEpisodes.map { it.second }.toSet()
+                            }
+                            com.omnitrack.app.ui.screens.detail.components.DetailLocalEpubSection(
+                                epubs = localEpubFiles,
+                                hasOnlineMetadata = hasOnlineMeta,
+                                watchedVolumes = watchedVolSet,
+                                onOpenEpub = { epub ->
+                                    val ok = ExternalAppLauncher.launchEpubUri(
+                                        context = context,
+                                        uriString = epub.uri,
+                                        preferMoonReader = localBooksSettings.preferMoonReader,
+                                        mediaId = item.id
+                                    )
+                                    if (!ok) {
+                                        Toast.makeText(context, "Could not open EPUB file", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                onAddManualEpubs = {
+                                    manualEpubPickerLauncher.launch(arrayOf("application/epub+zip", "*/*"))
+                                },
+                                onRenameEpub = { epub, newLabel ->
+                                    viewModel.updateLocalEpubVolumeLabel(epub.uri, newLabel)
+                                },
+                                onUnlinkEpub = { epub ->
+                                    viewModel.unlinkLocalEpub(epub.uri)
+                                },
+                                onLinkOnlineMetadata = { showLinkOnlineMetadataSheet = true },
+                                onUnlinkOnlineMetadata = {
+                                    viewModel.unlinkOnlineMetadataFromLocalEpub {
+                                        Toast.makeText(context, "Unlinked online metadata", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                onToggleEpubRead = { idx, epub, markRead ->
+                                    viewModel.toggleLocalEpubReadState(idx, epub, markRead)
+                                },
+                                onReorderEpubs = { orderedUris ->
+                                    viewModel.reorderLocalEpubs(orderedUris)
+                                },
+                                onLoadMoveTargets = { viewModel.getLocalEpubMoveTargets() },
+                                onMoveEpubToEntry = { epub, targetId ->
+                                    viewModel.moveLocalEpubToMedia(epub.uri, targetId) { targetTitle ->
+                                        Toast.makeText(context, "Moved to $targetTitle", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.padding(bottom = 16.dp)
+                            )
                         }
 
                         // Collapsible IGDB Storyline (for Games)
@@ -1562,7 +1852,19 @@ fun DetailScreen(
                                                 )
                                             }
                                         }
-                                    }
+                                    },
+                                    localEpubByVolumeNumber = if (isLightNovelVolumeMode) localEpubByVolumeNumber else emptyMap(),
+                                    onOpenLocalEpub = { epub ->
+                                        com.omnitrack.app.data.launcher.ExternalAppLauncher.launchEpubUri(
+                                            context = context,
+                                            uriString = epub.uri,
+                                            preferMoonReader = localBooksSettings.preferMoonReader,
+                                            mediaId = item.id
+                                        )
+                                    },
+                                    onLinkLocalEpubToVolume = if (isLightNovelVolumeMode && (item.mediaType == MediaType.NOVEL || item.mediaType == MediaType.BOOK)) {
+                                        { volNum -> linkEpubTargetVolume = volNum }
+                                    } else null
                                 )
                             }
                         }
@@ -2126,11 +2428,21 @@ fun DetailScreen(
                 }
             }
 
-            if (supportsFanficPullRefresh) {
+            if (supportsPullRefresh) {
                 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
                 androidx.compose.material3.pulltorefresh.PullToRefreshBox(
-                    isRefreshing = fanficAuxState.isCheckingUpdates,
-                    onRefresh = { viewModel.checkFanficUpdates() },
+                    isRefreshing = fanficAuxState.isCheckingUpdates || isPullRefreshingDetails,
+                    onRefresh = {
+                        if (supportsFanficPullRefresh) {
+                            viewModel.checkFanficUpdates()
+                        } else {
+                            viewModel.pullToRefreshDetails(context) { msg ->
+                                if (!msg.isNullOrBlank()) {
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    },
                     modifier = Modifier.fillMaxSize()
                 ) {
                     detailScrollBody()
@@ -2151,7 +2463,7 @@ fun DetailScreen(
                 }
             }
 
-            // Top Status Bar Gradient Scrim (so white back arrow never vanishes on bright banners)
+            // Subtle top status bar gradient scrim (so white back arrow stays legible on bright banners)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2159,153 +2471,262 @@ fun DetailScreen(
                     .align(Alignment.TopCenter)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.50f), Color.Transparent)
+                            listOf(Color.Black.copy(alpha = 0.30f), Color.Transparent)
                         )
                     )
             )
 
-            // 1:1 Nuvio Parity: Top Floating Bar with Back Arrow, Centered Logo/Title, and Watched Checkmark
-            val headerAlpha by remember {
+            // 1:1 Nuvio Mobile Parity: Clean floating icons when unscrolled,
+            // crisp solid DetailFloatingHeader sliding down once hero collapses.
+            val heroCollapseThresholdPx = with(LocalDensity.current) { 220.dp.toPx() }
+            val isHeroCollapsed by remember(heroCollapseThresholdPx) {
                 derivedStateOf {
-                    if (lazyListState.firstVisibleItemIndex > 0) 1f
-                    else ((lazyListState.firstVisibleItemScrollOffset - 40f) / 160f).coerceIn(0f, 1f)
+                    lazyListState.firstVisibleItemIndex > 0 ||
+                        lazyListState.firstVisibleItemScrollOffset > heroCollapseThresholdPx
                 }
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .background(Color(0xFF0D0D0D).copy(alpha = headerAlpha * 0.95f))
-                    .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .combinedClickable(
-                            onClick = { stepBackOneLevel() },
-                            onLongClick = { exitAllToRoot() }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = Color.White,
-                        modifier = Modifier
-                            .size(24.dp)
-                            .shadow(elevation = 8.dp, shape = CircleShape)
-                    )
-                }
-                val hasAuthenticTopBarBanner = item != null && hasAuthenticDetailBanner(item, effectiveCover, backdropTargetUrl)
-                val topBarEffectiveLayout = when {
-                    presentationSettings.detailsPagePresentation == DetailsPagePresentation.CENTERED_COVER -> DetailsPagePresentation.CENTERED_COVER
-                    presentationSettings.autoCenterCoverWhenNoBanner && !hasAuthenticTopBarBanner -> DetailsPagePresentation.CENTERED_COVER
-                    else -> presentationSettings.detailsPagePresentation
-                }
-                val showTopBarOptions = topBarEffectiveLayout == DetailsPagePresentation.HERO ||
-                    topBarEffectiveLayout == DetailsPagePresentation.CENTERED_COVER
-                if (item != null && showTopBarOptions) {
-                    Spacer(modifier = Modifier.size(44.dp))
-                }
+            val headerProgress by animateFloatAsState(
+                targetValue = if (isHeroCollapsed) 1f else 0f,
+                animationSpec = tween(
+                    durationMillis = if (isHeroCollapsed) 150 else 100,
+                    easing = LinearOutSlowInEasing
+                ),
+                label = "detail_floating_header_progress"
+            )
+            val hasAuthenticTopBarBanner = item != null && hasAuthenticDetailBanner(item, effectiveCover, backdropTargetUrl)
+            val topBarEffectiveLayout = when {
+                presentationSettings.detailsPagePresentation == DetailsPagePresentation.CENTERED_COVER -> DetailsPagePresentation.CENTERED_COVER
+                presentationSettings.autoCenterCoverWhenNoBanner && !hasAuthenticTopBarBanner -> DetailsPagePresentation.CENTERED_COVER
+                else -> presentationSettings.detailsPagePresentation
+            }
+            val showTopBarOptions = topBarEffectiveLayout == DetailsPagePresentation.HERO ||
+                topBarEffectiveLayout == DetailsPagePresentation.CENTERED_COVER
 
-                // Center Title / Clearart Logo (smooth fade-in + slide down as user scrolls down to seasons & content)
-                Box(
+            if (headerProgress <= 0.05f) {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .padding(horizontal = 8.dp)
-                        .graphicsLayer {
-                            alpha = headerAlpha
-                            translationY = lerp((-12).dp, 0.dp, headerAlpha).toPx()
-                        },
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val pref = com.omnitrack.app.data.preferences.PreferenceManager.cachedPreferredTitleLanguage
-                    val effectiveHeaderClearart = uiState.heroClearLogoUrl?.takeIf { it.isNotBlank() }
-                        ?: item?.clearartUrl?.takeIf { it.isNotBlank() && (!it.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE) }
-                        ?: item?.let { com.omnitrack.app.data.enrichment.EnrichmentRepository.getCachedClearart(it) }?.takeIf {
-                            !it.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE
-                        }
-                    var headerClearartFailed by remember(effectiveHeaderClearart) { mutableStateOf(false) }
-                    if (!effectiveHeaderClearart.isNullOrBlank() && !headerClearartFailed) {
-                        val headerLogoRequest = remember(effectiveHeaderClearart) {
-                            ImageRequest.Builder(context)
-                                .data(effectiveHeaderClearart)
-                                .crossfade(false)
-                                .build()
-                        }
-                        AsyncImage(
-                            model = headerLogoRequest,
-                            contentDescription = item?.title.orEmpty(),
-                            modifier = Modifier
-                                .height(32.dp)
-                                .widthIn(max = 200.dp),
-                            contentScale = ContentScale.Fit,
-                            onError = { headerClearartFailed = true }
-                        )
-                    } else if (item != null) {
-                        Text(
-                            text = item.title,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                onClick = { stepBackOneLevel() },
+                                onLongClick = { exitAllToRoot() }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
-                }
-
-                // Top-Right Watched / Completion Checkmark + Options Menu (Symmetrical Header Support)
-                if (item != null) {
-                    val isCompleted = item.status == TrackingStatus.COMPLETED
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = {
-                                val nextStatus = if (isCompleted) {
-                                    if (item.mediaType == MediaType.SHOW || item.mediaType == MediaType.ANIME || item.mediaType == MediaType.MANGA || item.mediaType == MediaType.NOVEL || item.mediaType == MediaType.FANFICTION) {
-                                        TrackingStatus.IN_PROGRESS
-                                    } else {
-                                        TrackingStatus.PLAN_TO_TRACK
-                                    }
-                                } else {
-                                    TrackingStatus.COMPLETED
-                                }
-                                viewModel.updateStatus(nextStatus)
-                            },
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Check,
-                                contentDescription = "Toggle Watched Status",
-                                tint = if (isCompleted) Color(0xFFE52E5E) else Color.White,
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .shadow(elevation = 8.dp, shape = CircleShape)
-                            )
-                        }
-                        if (showTopBarOptions) {
+                    if (item != null) {
+                        val isCompleted = item.status == TrackingStatus.COMPLETED
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
-                                onClick = { showOptionsMenu = true },
-                                modifier = Modifier.size(44.dp)
+                                onClick = {
+                                    val nextStatus = if (isCompleted) {
+                                        if (item.mediaType == MediaType.SHOW || item.mediaType == MediaType.ANIME || item.mediaType == MediaType.MANGA || item.mediaType == MediaType.NOVEL || item.mediaType == MediaType.FANFICTION) {
+                                            TrackingStatus.IN_PROGRESS
+                                        } else {
+                                            TrackingStatus.PLAN_TO_TRACK
+                                        }
+                                    } else {
+                                        TrackingStatus.COMPLETED
+                                    }
+                                    viewModel.updateStatus(nextStatus)
+                                },
+                                modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.MoreVert,
-                                    contentDescription = "Options",
-                                    tint = Color.White,
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .shadow(elevation = 8.dp, shape = CircleShape)
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "Toggle Watched Status",
+                                    tint = if (isCompleted) AccentJade else Color.White,
+                                    modifier = Modifier.size(22.dp)
                                 )
+                            }
+                            if (showTopBarOptions) {
+                                IconButton(
+                                    onClick = { showOptionsMenu = true },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = "Options",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                             }
                         }
                     }
-                } else {
-                    Spacer(modifier = Modifier.size(44.dp))
+                }
+            }
+
+            if (headerProgress > 0.01f) {
+                val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
+                val useCinematicHeaderBackdrop =
+                    presentationSettings.fallbackBackgroundStyle == FallbackBackgroundStyle.CINEMATIC_BLUR &&
+                        backdropBitmap != null
+                val scrolledBarBg = when (presentationSettings.fallbackBackgroundStyle) {
+                    FallbackBackgroundStyle.DOMINANT_COLOR -> androidx.compose.ui.graphics.lerp(AmoledBlack, dominantAccent, 0.42f)
+                    else -> AmoledBlack
+                }
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .graphicsLayer {
+                            alpha = headerProgress
+                            translationY = lerp((-20).dp, 0.dp, headerProgress).toPx()
+                            shadowElevation = if (useCinematicHeaderBackdrop) 0f else 4.dp.toPx()
+                            shape = RectangleShape
+                        }
+                ) {
+                    val logoWidth = (maxWidth * 0.6f).coerceAtMost(240.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clipToBounds()
+                            .then(if (!useCinematicHeaderBackdrop) Modifier.background(scrolledBarBg) else Modifier)
+                    ) {
+                        if (useCinematicHeaderBackdrop) {
+                            Box(modifier = Modifier.matchParentSize()) {
+                                ArtworkBackdrop(
+                                    image = backdropBitmap,
+                                    modifier = Modifier
+                                        .wrapContentHeight(align = Alignment.Top, unbounded = true)
+                                        .height(screenHeightDp)
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 16.dp)
+                                .height(56.dp)
+                                .graphicsLayer { alpha = headerProgress },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .combinedClickable(
+                                        onClick = { stepBackOneLevel() },
+                                        onLongClick = { exitAllToRoot() }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            if (item != null && showTopBarOptions) {
+                                Spacer(modifier = Modifier.size(36.dp))
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val pref = com.omnitrack.app.data.preferences.PreferenceManager.cachedPreferredTitleLanguage
+                                val effectiveHeaderClearart = uiState.heroClearLogoUrl?.takeIf { it.isNotBlank() }
+                                    ?: item?.clearartUrl?.takeIf { it.isNotBlank() && (!it.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE) }
+                                    ?: item?.let { com.omnitrack.app.data.enrichment.EnrichmentRepository.getCachedClearart(it) }?.takeIf {
+                                        !it.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE
+                                    }
+                                var headerClearartFailed by remember(effectiveHeaderClearart) { mutableStateOf(false) }
+                                if (!effectiveHeaderClearart.isNullOrBlank() && !headerClearartFailed) {
+                                    val headerLogoRequest = remember(effectiveHeaderClearart) {
+                                        ImageRequest.Builder(context)
+                                            .data(effectiveHeaderClearart)
+                                            .crossfade(false)
+                                            .build()
+                                    }
+                                    AsyncImage(
+                                        model = headerLogoRequest,
+                                        contentDescription = item?.title.orEmpty(),
+                                        modifier = Modifier
+                                            .width(logoWidth)
+                                            .widthIn(max = 240.dp)
+                                            .height(42.dp),
+                                        contentScale = ContentScale.Fit,
+                                        onError = { headerClearartFailed = true }
+                                    )
+                                } else if (item != null) {
+                                    Text(
+                                        text = item.title,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 18.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+
+                            if (item != null) {
+                                val isCompleted = item.status == TrackingStatus.COMPLETED
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            val nextStatus = if (isCompleted) {
+                                                if (item.mediaType == MediaType.SHOW || item.mediaType == MediaType.ANIME || item.mediaType == MediaType.MANGA || item.mediaType == MediaType.NOVEL || item.mediaType == MediaType.FANFICTION) {
+                                                    TrackingStatus.IN_PROGRESS
+                                                } else {
+                                                    TrackingStatus.PLAN_TO_TRACK
+                                                }
+                                            } else {
+                                                TrackingStatus.COMPLETED
+                                            }
+                                            viewModel.updateStatus(nextStatus)
+                                        },
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = "Toggle Watched Status",
+                                            tint = if (isCompleted) AccentJade else Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    if (showTopBarOptions) {
+                                        IconButton(
+                                            onClick = { showOptionsMenu = true },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.MoreVert,
+                                                contentDescription = "Options",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.size(40.dp))
+                            }
+                        }
+                    }
                 }
             }
             }
@@ -2975,6 +3396,172 @@ fun DetailScreen(
             }
 
             // Chimanew-Style Multi-Tracker Sheet
+            if (chimanewDuplicateCopies.isNotEmpty()) {
+                com.omnitrack.app.ui.screens.detail.components.ChimanewSourcePickerSheet(
+                    mangaTitle = item.title,
+                    copies = chimanewDuplicateCopies,
+                    currentRememberedMangaId = item.chimanewMangaId,
+                    onPickCopy = { copy, rememberChoice ->
+                        chimanewDuplicateCopies = emptyList()
+                        if (rememberChoice && copy.chimanewMangaId > 0L) {
+                            viewModel.rememberChimanewMangaId(copy.chimanewMangaId)
+                        } else if (!rememberChoice && item.chimanewMangaId != null) {
+                            viewModel.clearRememberedChimanewMangaId()
+                        }
+                        val ok = ExternalAppLauncher.launchChimanewMangaId(
+                            context = context,
+                            mangaId = copy.chimanewMangaId,
+                            fallbackTitle = copy.title.ifBlank { item.title },
+                            mediaId = item.id
+                        )
+                        if (!ok) {
+                            Toast.makeText(context, "Could not open Chimanew", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onDismiss = { chimanewDuplicateCopies = emptyList() }
+                )
+            }
+
+            linkEpubTargetVolume?.let { targetVol ->
+                val currentlyLinked = localEpubByVolumeNumber[targetVol]
+                ModalBottomSheet(
+                    onDismissRequest = { linkEpubTargetVolume = null },
+                    containerColor = AmoledBlack
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Link EPUB to Volume $targetVol",
+                            color = TextPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (localEpubFiles.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 280.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                localEpubFiles.forEach { epub ->
+                                    val isAssignedHere = currentlyLinked?.uri == epub.uri
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isAssignedHere) AccentGold.copy(alpha = 0.16f) else DarkSurfaceElevated)
+                                            .border(
+                                                width = if (isAssignedHere) 1.dp else 0.5.dp,
+                                                color = if (isAssignedHere) AccentGold else GlassBorder,
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable {
+                                                viewModel.assignLocalEpubToVolume(epub.uri, targetVol)
+                                                linkEpubTargetVolume = null
+                                                Toast.makeText(context, "Linked to Volume $targetVol", Toast.LENGTH_SHORT).show()
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = epub.volumeLabel?.takeIf { it.isNotBlank() } ?: epub.displayTitle,
+                                                color = if (isAssignedHere) AccentGold else TextPrimary,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = epub.fileName,
+                                                color = TextMuted,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (isAssignedHere) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Linked",
+                                                tint = AccentGold,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "No local EPUB files attached to this entry yet.",
+                                color = TextMuted,
+                                fontSize = 12.5.sp
+                            )
+                        }
+                        if (currentlyLinked != null && currentlyLinked.volumeNumber == targetVol) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = {
+                                    viewModel.assignLocalEpubToVolume(currentlyLinked.uri, null)
+                                    linkEpubTargetVolume = null
+                                    Toast.makeText(context, "Unlinked EPUB from Volume $targetVol", Toast.LENGTH_SHORT).show()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, GlassBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Unlink from Volume $targetVol", color = TextPrimary, fontSize = 13.sp)
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                volumeEpubPickerLauncher.launch(arrayOf("application/epub+zip", "application/octet-stream", "*/*"))
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = AmoledBlack),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(46.dp)
+                        ) {
+                            Text("+ Pick EPUB File from Device", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                        }
+                    }
+                }
+            }
+
+            if (showLinkOnlineMetadataSheet) {
+                val hasOnlineMeta = item.anilistId != null ||
+                    item.malId != null ||
+                    !item.hardcoverId.isNullOrBlank() ||
+                    !item.openLibraryId.isNullOrBlank()
+                com.omnitrack.app.ui.screens.detail.components.LinkOnlineMetadataSheet(
+                    initialQuery = item.title,
+                    hasOnlineMetadata = hasOnlineMeta,
+                    onUnlinkOnlineMetadata = if (hasOnlineMeta) {
+                        {
+                            showLinkOnlineMetadataSheet = false
+                            viewModel.unlinkOnlineMetadataFromLocalEpub {
+                                Toast.makeText(context, "Unlinked online metadata", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    } else null,
+                    onSearch = { q, sc, onPartial ->
+                        viewModel.searchOnlineMetadataForLocalEpub(q, sc, onPartial)
+                    },
+                    onSelect = { selected ->
+                        showLinkOnlineMetadataSheet = false
+                        viewModel.applyOnlineMetadataToLocalEntry(selected) {
+                            Toast.makeText(context, "Linked metadata: ${selected.title}", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onDismiss = { showLinkOnlineMetadataSheet = false }
+                )
+            }
+
             if (showMultiTrackerSheet) {
                 MultiTrackerSheet(
                     item = item,
@@ -3296,6 +3883,24 @@ fun DetailScreen(
                         } else {
                             "Season ${topSheet.seasonNumber}"
                         }
+                    val appInstance = context.applicationContext as? com.omnitrack.app.OmniTrackApplication
+                    val epTrackerTokens by remember(appInstance) {
+                        appInstance?.trackerTokenManager?.tokens ?: kotlinx.coroutines.flow.flowOf(com.omnitrack.app.data.sync.TrackerTokens())
+                    }.collectAsState(initial = com.omnitrack.app.data.sync.TrackerTokens())
+                    val epMdblistKey by remember(appInstance) {
+                        appInstance?.preferenceManager?.mdblistApiKey ?: kotlinx.coroutines.flow.flowOf("")
+                    }.collectAsState(initial = "")
+                    val epMdblistEnabled by remember(appInstance) {
+                        appInstance?.preferenceManager?.mdblistTrackerEnabled ?: kotlinx.coroutines.flow.flowOf(false)
+                    }.collectAsState(initial = false)
+                    val connectedEpTrackers = remember(epTrackerTokens.traktToken, epMdblistKey, epMdblistEnabled, item.mediaType) {
+                        if (item.mediaType == MediaType.SHOW || item.mediaType == MediaType.ANIME) {
+                            buildList {
+                                if (!epTrackerTokens.traktToken.isNullOrBlank()) add("Trakt")
+                                if (epMdblistEnabled && epMdblistKey.isNotBlank()) add("MDBList")
+                            }
+                        } else emptyList()
+                    }
                     VolumeChapterDetailSheet(
                         episodes = seasonEpisodesForSheet,
                         initialSeasonNumber = topSheet.seasonNumber,
@@ -3313,10 +3918,29 @@ fun DetailScreen(
                         onToggleWatched = { ep -> viewModel.toggleEpisodeWatched(ep) },
                         onMarkPreviousWatched = { ep -> viewModel.markPreviousEpisodesWatched(ep) },
                         onToggleSeasonWatched = { seasonNum -> viewModel.toggleSeasonWatched(seasonNum) },
-                        onSaveMetadata = { sNum, eNum, rating, note, bookmarked, label ->
-                            viewModel.updateEpisodeMetadata(sNum, eNum, rating, note, bookmarked, label)
+                        onSaveMetadata = { sNum, eNum, rating, note, bookmarked, label, isSpoiler ->
+                            viewModel.updateEpisodeMetadata(sNum, eNum, rating, note, bookmarked, label, isSpoiler)
                         },
                         onDismiss = { stepBackOneLevel() },
+                        connectedEpisodeRatingTrackers = connectedEpTrackers,
+                        onSyncEpisodeRatingNow = { sNum, eNum, rating, cb ->
+                            viewModel.syncSingleEpisodeRatingNow(sNum, eNum, rating, cb)
+                        },
+                        onShareCommentToTrakt = { sNum, eNum, comment, spoiler, cb ->
+                            viewModel.shareEpisodeCommentToTrakt(sNum, eNum, comment, spoiler, cb)
+                        },
+                        localEpubByVolumeNumber = if (isLightNovelVolumeMode) localEpubByVolumeNumber else emptyMap(),
+                        onOpenLocalEpub = { epub ->
+                            com.omnitrack.app.data.launcher.ExternalAppLauncher.launchEpubUri(
+                                context = context,
+                                uriString = epub.uri,
+                                preferMoonReader = localBooksSettings.preferMoonReader,
+                                mediaId = item.id
+                            )
+                        },
+                        onLinkLocalEpubToVolume = if (isLightNovelVolumeMode && (item.mediaType == MediaType.NOVEL || item.mediaType == MediaType.BOOK)) {
+                            { volNum -> linkEpubTargetVolume = volNum }
+                        } else null,
                         presentationSettings = presentationSettings,
                         backdropBitmap = backdropBitmap,
                         backdropTargetUrl = effectiveBanner
@@ -4048,130 +4672,17 @@ private fun DetailHeroHeaderSection(
     onAddToLibrary: () -> Unit = {}
 ) {
     val isCinemaShowcase = bannerSizing == BannerSizing.CINEMA_SHOWCASE
-    if (backdropTargetUrl != null) {
-        val heroContext = LocalContext.current
-        val hasManualFraming = kotlin.math.abs(item.bannerFocalX) > 0.01f ||
-            kotlin.math.abs(item.bannerFocalY) > 0.01f ||
-            kotlin.math.abs(item.bannerZoom - 1f) > 0.01f
-        val focusState = rememberBackdropFocusState(cacheKey = backdropTargetUrl, enabled = !hasManualFraming)
-        val bannerRequest = remember(backdropTargetUrl, heroContext) {
-            ImageRequest.Builder(heroContext)
-                .data(ArtworkModelResolver.toCoilModel(backdropTargetUrl) ?: backdropTargetUrl)
-                .crossfade(false)
-                .build()
+    val pref = com.omnitrack.app.data.preferences.PreferenceManager.cachedPreferredTitleLanguage
+    val effectiveClearartUrl = heroClearLogoUrl?.takeIf { it.isNotBlank() }
+        ?: item.clearartUrl?.takeIf { it.isNotBlank() && (!it.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE) }
+        ?: com.omnitrack.app.data.enrichment.EnrichmentRepository.getCachedClearart(item)?.takeIf {
+            !it.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE
         }
-        val effectiveBannerAlignment = if (hasManualFraming) {
-            BiasAlignment(item.bannerFocalX.coerceIn(-1f, 1f), item.bannerFocalY.coerceIn(-1f, 1f))
-        } else {
-            focusState.focusedAlignment(Alignment.Center)
-        }
-        if (isCinemaShowcase) {
-            Box(
-                modifier = Modifier
-                    .statusBarsPadding()
-                    .padding(top = 56.dp, start = 20.dp, end = 20.dp, bottom = 14.dp)
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .graphicsLayer {
-                        if (animateOnScroll) {
-                            val sPx = scrollOffsetPx()
-                            val stretch = stretchPx()
-                            translationY = sPx * 0.16f + stretch * 0.25f
-                            alpha = (1f - sPx / (size.height.coerceAtLeast(1f) * 1.15f)).coerceIn(0.15f, 1f)
-                        }
-                    }
-                    .clip(RoundedCornerShape(10.dp))
-                    .border(0.6.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
-            ) {
-                AsyncImage(
-                    model = bannerRequest,
-                    contentDescription = item.title,
-                    alignment = effectiveBannerAlignment,
-                    onSuccess = { state -> if (!hasManualFraming) focusState.onImageLoaded(state.result.image) },
-                    onError = { focusState.onImageFailed() },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            val fx = item.bannerFocalX.coerceIn(-1f, 1f)
-                            val fy = item.bannerFocalY.coerceIn(-1f, 1f)
-                            val effZoom = item.bannerZoom.coerceIn(1f, 2.5f)
-                            val stretchZoom = if (animateOnScroll) {
-                                1f + stretchPx().coerceAtLeast(0f) / size.height.coerceAtLeast(1f)
-                            } else 1f
-                            val totalZoom = effZoom * stretchZoom
-                            scaleX = totalZoom
-                            scaleY = totalZoom
-                            translationX = -fx * size.width * (effZoom - 1f) * 0.5f
-                            translationY = -fy * size.height * (effZoom - 1f) * 0.5f
-                            if (!hasManualFraming) alpha = focusState.revealAlpha
-                        }
-                        .then(if (bannerBlurDp > 0) Modifier.blur(bannerBlurDp.dp) else Modifier),
-                    contentScale = ContentScale.Crop
-                )
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (animateOnScroll) Modifier.heroStretchHeight(350.dp, stretchPx)
-                        else Modifier.height(350.dp)
-                    )
-                    .clipToBounds()
-                    .featherArtwork(startYRatio = 0.50f)
-            ) {
-                AsyncImage(
-                    model = bannerRequest,
-                    contentDescription = item.title,
-                    alignment = effectiveBannerAlignment,
-                    onSuccess = { state -> if (!hasManualFraming) focusState.onImageLoaded(state.result.image) },
-                    onError = { focusState.onImageFailed() },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            val fx = item.bannerFocalX.coerceIn(-1f, 1f)
-                            val fy = item.bannerFocalY.coerceIn(-1f, 1f)
-                            val effZoom = item.bannerZoom.coerceIn(1f, 2.5f)
-                            val focusAlpha = if (hasManualFraming) 1f else focusState.revealAlpha
-                            if (animateOnScroll) {
-                                val sPx = scrollOffsetPx()
-                                val stretch = stretchPx().coerceAtLeast(0f)
-                                val stretchZoom = 1f + stretch / size.height.coerceAtLeast(1f)
-                                val scrollScale = heroScrollBackdropScale(sPx)
-                                val totalZoom = effZoom * stretchZoom * scrollScale
-                                if (stretch > 0f) {
-                                    transformOrigin = TransformOrigin(0.5f, 0f)
-                                }
-                                scaleX = totalZoom
-                                scaleY = totalZoom
-                                translationX = -fx * size.width * (effZoom - 1f) * 0.5f
-                                translationY = -fy * size.height * (effZoom - 1f) * 0.5f + sPx * 0.48f
-                                alpha = heroScrollBackdropAlpha(sPx, size.height) * focusAlpha
-                            } else {
-                                scaleX = effZoom
-                                scaleY = effZoom
-                                translationX = -fx * size.width * (effZoom - 1f) * 0.5f
-                                translationY = -fy * size.height * (effZoom - 1f) * 0.5f
-                                alpha = focusAlpha
-                            }
-                        }
-                        .then(if (bannerBlurDp > 0) Modifier.blur(bannerBlurDp.dp) else Modifier),
-                    contentScale = ContentScale.Crop
-                )
-            }
-        }
-    } else {
-        Spacer(modifier = Modifier.height(72.dp))
-    }
+    var clearartFailed by remember(effectiveClearartUrl) { mutableStateOf(false) }
+    val hasClearart = !effectiveClearartUrl.isNullOrBlank() && !clearartFailed
+    val titleContext = LocalContext.current
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .let { mod -> if (isCinemaShowcase) mod else mod.offset(y = (-8).dp) },
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
+    val renderHeroTitleBlock: @Composable () -> Unit = {
         Box(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
@@ -4180,16 +4691,6 @@ private fun DetailHeroHeaderSection(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val pref = com.omnitrack.app.data.preferences.PreferenceManager.cachedPreferredTitleLanguage
-                val effectiveClearartUrl = heroClearLogoUrl?.takeIf { it.isNotBlank() }
-                    ?: item.clearartUrl?.takeIf { it.isNotBlank() && (!it.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE) }
-                    ?: com.omnitrack.app.data.enrichment.EnrichmentRepository.getCachedClearart(item)?.takeIf {
-                        !it.contains("thetvdb.com") || pref == com.omnitrack.app.data.preferences.PreferredTitleLanguage.NATIVE
-                    }
-                var clearartFailed by remember(effectiveClearartUrl) { mutableStateOf(false) }
-                val hasClearart = !effectiveClearartUrl.isNullOrBlank() && !clearartFailed
-                val context = LocalContext.current
-
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -4201,7 +4702,7 @@ private fun DetailHeroHeaderSection(
                 ) {
                     if (hasClearart) {
                         val logoRequest = remember(effectiveClearartUrl) {
-                            ImageRequest.Builder(context)
+                            ImageRequest.Builder(titleContext)
                                 .data(effectiveClearartUrl)
                                 .crossfade(false)
                                 .build()
@@ -4210,8 +4711,9 @@ private fun DetailHeroHeaderSection(
                             model = logoRequest,
                             contentDescription = item.title,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(56.dp)
+                                .fillMaxWidth(0.66f)
+                                .widthIn(max = 320.dp)
+                                .height(80.dp)
                                 .padding(bottom = 4.dp),
                             contentScale = ContentScale.Fit,
                             alignment = Alignment.Center,
@@ -4322,6 +4824,171 @@ private fun DetailHeroHeaderSection(
                     )
                 }
             }
+        }
+    }
+
+    val overlayTitleOnHero = backdropTargetUrl != null && !isCinemaShowcase
+    if (backdropTargetUrl != null) {
+        val heroContext = LocalContext.current
+        val hasManualFraming = kotlin.math.abs(item.bannerFocalX) > 0.01f ||
+            kotlin.math.abs(item.bannerFocalY) > 0.01f ||
+            kotlin.math.abs(item.bannerZoom - 1f) > 0.01f
+        val focusState = rememberBackdropFocusState(cacheKey = backdropTargetUrl, enabled = !hasManualFraming)
+        val bannerRequest = remember(backdropTargetUrl, heroContext) {
+            ImageRequest.Builder(heroContext)
+                .data(ArtworkModelResolver.toCoilModel(backdropTargetUrl) ?: backdropTargetUrl)
+                .crossfade(false)
+                .build()
+        }
+        val effectiveBannerAlignment = if (hasManualFraming) {
+            BiasAlignment(item.bannerFocalX.coerceIn(-1f, 1f), item.bannerFocalY.coerceIn(-1f, 1f))
+        } else {
+            focusState.focusedAlignment(Alignment.Center)
+        }
+        if (isCinemaShowcase) {
+            Box(
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(top = 56.dp, start = 20.dp, end = 20.dp, bottom = 14.dp)
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .graphicsLayer {
+                        if (animateOnScroll) {
+                            val sPx = scrollOffsetPx()
+                            val stretch = stretchPx()
+                            translationY = sPx * 0.16f + stretch * 0.25f
+                            alpha = (1f - sPx / (size.height.coerceAtLeast(1f) * 1.15f)).coerceIn(0.15f, 1f)
+                        }
+                    }
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+            ) {
+                AsyncImage(
+                    model = bannerRequest,
+                    contentDescription = item.title,
+                    alignment = effectiveBannerAlignment,
+                    onSuccess = { state -> if (!hasManualFraming) focusState.onImageLoaded(state.result.image) },
+                    onError = { focusState.onImageFailed() },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val fx = item.bannerFocalX.coerceIn(-1f, 1f)
+                            val fy = item.bannerFocalY.coerceIn(-1f, 1f)
+                            val effZoom = item.bannerZoom.coerceIn(1f, 2.5f)
+                            val stretchZoom = if (animateOnScroll) {
+                                1f + stretchPx().coerceAtLeast(0f) / size.height.coerceAtLeast(1f)
+                            } else 1f
+                            val totalZoom = effZoom * stretchZoom
+                            scaleX = totalZoom
+                            scaleY = totalZoom
+                            translationX = -fx * size.width * (effZoom - 1f) * 0.5f
+                            translationY = -fy * size.height * (effZoom - 1f) * 0.5f
+                            if (!hasManualFraming) alpha = focusState.revealAlpha
+                        }
+                        .then(if (bannerBlurDp > 0) Modifier.blur(bannerBlurDp.dp) else Modifier),
+                    contentScale = ContentScale.Crop
+                )
+            }
+        } else {
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val heroHeight = (maxWidth * 1.18f).coerceIn(430.dp, 540.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (animateOnScroll) Modifier.heroStretchHeight(heroHeight, stretchPx)
+                            else Modifier.height(heroHeight)
+                        )
+                        .clipToBounds(),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    AsyncImage(
+                        model = bannerRequest,
+                        contentDescription = item.title,
+                        alignment = effectiveBannerAlignment,
+                        onSuccess = { state -> if (!hasManualFraming) focusState.onImageLoaded(state.result.image) },
+                        onError = { focusState.onImageFailed() },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val fx = item.bannerFocalX.coerceIn(-1f, 1f)
+                                val fy = item.bannerFocalY.coerceIn(-1f, 1f)
+                                val effZoom = item.bannerZoom.coerceIn(1f, 2.5f) * 1.08f
+                                val focusAlpha = if (hasManualFraming) 1f else focusState.revealAlpha
+                                if (animateOnScroll) {
+                                    val sPx = scrollOffsetPx()
+                                    val stretch = stretchPx().coerceAtLeast(0f)
+                                    val stretchZoom = 1f + stretch / size.height.coerceAtLeast(1f)
+                                    val scrollScale = heroScrollBackdropScale(sPx)
+                                    val totalZoom = effZoom * stretchZoom * scrollScale
+                                    if (stretch > 0f) {
+                                        transformOrigin = TransformOrigin(0.5f, 0f)
+                                    }
+                                    scaleX = totalZoom
+                                    scaleY = totalZoom
+                                    translationX = -fx * size.width * (effZoom - 1f) * 0.5f
+                                    translationY = -fy * size.height * (effZoom - 1f) * 0.5f + sPx * 0.50f
+                                    alpha = heroScrollBackdropAlpha(sPx, size.height) * focusAlpha
+                                } else {
+                                    scaleX = effZoom
+                                    scaleY = effZoom
+                                    translationX = -fx * size.width * (effZoom - 1f) * 0.5f
+                                    translationY = -fy * size.height * (effZoom - 1f) * 0.5f
+                                    alpha = focusAlpha
+                                }
+                            }
+                            .then(if (bannerBlurDp > 0) Modifier.blur(bannerBlurDp.dp) else Modifier),
+                        contentScale = ContentScale.Crop
+                    )
+                    // 1:1 Nuvio Mobile 7-stop cinematic bottom gradient scrim
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(300.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.00f to Color.Transparent,
+                                        0.16f to AmoledBlack.copy(alpha = 0.04f),
+                                        0.32f to AmoledBlack.copy(alpha = 0.14f),
+                                        0.50f to AmoledBlack.copy(alpha = 0.34f),
+                                        0.68f to AmoledBlack.copy(alpha = 0.62f),
+                                        0.84f to AmoledBlack.copy(alpha = 0.84f),
+                                        1.00f to AmoledBlack
+                                    )
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 20.dp, vertical = 10.dp)
+                    ) {
+                        renderHeroTitleBlock()
+                    }
+                }
+            }
+        }
+    } else {
+        Spacer(
+            modifier = Modifier
+                .statusBarsPadding()
+                .height(72.dp)
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(top = if (overlayTitleOnHero) 6.dp else 0.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (!overlayTitleOnHero) {
+            renderHeroTitleBlock()
         }
 
         if (item.mediaType != MediaType.BOOK && item.mediaType != MediaType.COMIC && item.mediaType != MediaType.FANFICTION) {
@@ -4466,6 +5133,10 @@ private fun DetailCenteredCoverHeroSection(
                     }
                     var coverAttempt by remember(coverCandidates) { mutableIntStateOf(0) }
                     val activeCoverModel = coverCandidates.getOrNull(coverAttempt) ?: coverImageModel
+                    var centeredCoverFailed by remember(activeCoverModel) { mutableStateOf(false) }
+                    val hasCenteredRenderableCover = activeCoverModel != null &&
+                        (activeCoverModel !is String || activeCoverModel.isNotBlank()) &&
+                        !centeredCoverFailed
                     LaunchedEffect(activeCoverModel, healedCover, item.id, item.mediaType) {
                         val isBlankCover = activeCoverModel == null || (activeCoverModel is String && activeCoverModel.isBlank())
                         if (isBlankCover && healedCover == null && item.mediaType != MediaType.FANFICTION) {
@@ -4500,52 +5171,77 @@ private fun DetailCenteredCoverHeroSection(
                             }
                         }
                     }
-                    val centeredCoverReq = remember(activeCoverModel, context) {
-                        ImageRequest.Builder(context)
-                            .data(activeCoverModel)
-                            .crossfade(false)
-                            .build()
+                    if (!hasCenteredRenderableCover && shouldUseEditorialCoverFallback(
+                            mediaType = item.mediaType,
+                            isCustomEntry = item.isCustomEntry,
+                            localEpubUri = item.localEpubUri,
+                            localEpubFolderId = item.localEpubFolderId,
+                            platform = item.platform
+                        )
+                    ) {
+                        EditorialTypographicCover(
+                            title = item.title,
+                            author = item.bookAuthor,
+                            badgeLabel = resolveEditorialCoverBadge(
+                                mediaType = item.mediaType,
+                                isCustomEntry = item.isCustomEntry,
+                                localEpubUri = item.localEpubUri,
+                                platform = item.platform
+                            ),
+                            footerLabel = item.mediaType.displayName,
+                            compact = false
+                        )
+                    } else {
+                        val centeredCoverReq = remember(activeCoverModel, context) {
+                            ImageRequest.Builder(context)
+                                .data(activeCoverModel)
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = centeredCoverReq,
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Crop,
+                            onError = {
+                                (activeCoverModel as? String)?.takeIf { it.startsWith("http", ignoreCase = true) }?.let { badUrl ->
+                                    (context.applicationContext as? com.omnitrack.app.OmniTrackApplication)?.coverCache?.deleteCover(badUrl)
+                                }
+                                if (coverAttempt + 1 < coverCandidates.size) {
+                                    coverAttempt += 1
+                                } else {
+                                    centeredCoverFailed = true
+                                    if (item.id > 0L) {
+                                        com.omnitrack.app.data.artwork.CoverAutoHealManager.requestHealLibraryCover(
+                                            context = context,
+                                            mediaId = item.id,
+                                            failedUrl = (activeCoverModel as? String) ?: item.customCoverPath ?: item.coverUrl
+                                        )
+                                    } else if (item.mediaType != MediaType.FANFICTION) {
+                                        com.omnitrack.app.data.artwork.CoverAutoHealManager.requestHealExternalCover(
+                                            context = context,
+                                            request = com.omnitrack.app.data.artwork.ExternalCoverHealRequest(
+                                                title = item.title,
+                                                mediaType = item.mediaType,
+                                                nativeTitle = item.nativeTitle,
+                                                originCountry = item.originCountry,
+                                                anilistId = item.anilistId,
+                                                malId = item.malId,
+                                                tmdbId = item.tmdbId,
+                                                mangadexId = item.mangadexId,
+                                                vndbId = item.vndbId,
+                                                steamAppId = item.steamAppId,
+                                                openLibraryId = item.openLibraryId,
+                                                bookAuthor = item.bookAuthor,
+                                                comicVineId = item.comicVineId,
+                                                failedUrl = (activeCoverModel as? String) ?: item.coverUrl
+                                            )
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
-                    AsyncImage(
-                        model = centeredCoverReq,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        onError = {
-                            (activeCoverModel as? String)?.takeIf { it.startsWith("http", ignoreCase = true) }?.let { badUrl ->
-                                (context.applicationContext as? com.omnitrack.app.OmniTrackApplication)?.coverCache?.deleteCover(badUrl)
-                            }
-                            if (coverAttempt + 1 < coverCandidates.size) {
-                                coverAttempt += 1
-                            } else if (item.id > 0L) {
-                                com.omnitrack.app.data.artwork.CoverAutoHealManager.requestHealLibraryCover(
-                                    context = context,
-                                    mediaId = item.id,
-                                    failedUrl = (activeCoverModel as? String) ?: item.customCoverPath ?: item.coverUrl
-                                )
-                            } else if (item.mediaType != MediaType.FANFICTION) {
-                                com.omnitrack.app.data.artwork.CoverAutoHealManager.requestHealExternalCover(
-                                    context = context,
-                                    request = com.omnitrack.app.data.artwork.ExternalCoverHealRequest(
-                                        title = item.title,
-                                        mediaType = item.mediaType,
-                                        nativeTitle = item.nativeTitle,
-                                        originCountry = item.originCountry,
-                                        anilistId = item.anilistId,
-                                        malId = item.malId,
-                                        tmdbId = item.tmdbId,
-                                        mangadexId = item.mangadexId,
-                                        vndbId = item.vndbId,
-                                        steamAppId = item.steamAppId,
-                                        openLibraryId = item.openLibraryId,
-                                        bookAuthor = item.bookAuthor,
-                                        comicVineId = item.comicVineId,
-                                        failedUrl = (activeCoverModel as? String) ?: item.coverUrl
-                                    )
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
                 }
                 if (isEditorialBookLike) {
                     Box(
@@ -4666,7 +5362,10 @@ private fun DetailCenteredCoverHeroSection(
                     MediaType.NOVEL -> listOfNotNull(
                         centeredTypeBadge,
                         item.originCountry?.uppercase(),
-                        item.releaseYear?.takeIf { it.isNotBlank() }
+                        item.releaseYear?.takeIf { it.isNotBlank() },
+                        item.totalProgress?.toInt()?.takeIf { it > 0 }?.let {
+                            if (centeredTypeBadge == "LIGHT NOVEL") "$it VOL" else "$it CH"
+                        }
                     )
                     else -> listOfNotNull(
                         centeredTypeBadge,
@@ -4907,6 +5606,10 @@ private fun DetailClassicHeaderSection(
                 }
                 var classicCoverAttempt by remember(classicCoverCandidates) { mutableIntStateOf(0) }
                 val activeClassicCover = classicCoverCandidates.getOrNull(classicCoverAttempt) ?: coverImageModel
+                var classicCoverFailed by remember(activeClassicCover) { mutableStateOf(false) }
+                val hasClassicRenderableCover = activeClassicCover != null &&
+                    (activeClassicCover !is String || activeClassicCover.isNotBlank()) &&
+                    !classicCoverFailed
                 LaunchedEffect(activeClassicCover, healedClassicCover, item.id, item.mediaType) {
                     val isBlankCover = activeClassicCover == null || (activeClassicCover is String && activeClassicCover.isBlank())
                     if (isBlankCover && healedClassicCover == null && item.mediaType != MediaType.FANFICTION) {
@@ -4939,51 +5642,76 @@ private fun DetailClassicHeaderSection(
                         }
                     }
                 }
-                AsyncImage(
-                    model = activeClassicCover,
-                    contentDescription = item.title,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                    onError = {
-                        (activeClassicCover as? String)?.takeIf { it.startsWith("http", ignoreCase = true) }?.let { badUrl ->
-                            (coverContext.applicationContext as? com.omnitrack.app.OmniTrackApplication)?.coverCache?.deleteCover(badUrl)
+                if (!hasClassicRenderableCover && shouldUseEditorialCoverFallback(
+                        mediaType = item.mediaType,
+                        isCustomEntry = item.isCustomEntry,
+                        localEpubUri = item.localEpubUri,
+                        localEpubFolderId = item.localEpubFolderId,
+                        platform = item.platform
+                    )
+                ) {
+                    EditorialTypographicCover(
+                        title = item.title,
+                        author = item.bookAuthor,
+                        badgeLabel = resolveEditorialCoverBadge(
+                            mediaType = item.mediaType,
+                            isCustomEntry = item.isCustomEntry,
+                            localEpubUri = item.localEpubUri,
+                            platform = item.platform
+                        ),
+                        footerLabel = item.mediaType.displayName,
+                        compact = true
+                    )
+                } else {
+                    AsyncImage(
+                        model = activeClassicCover,
+                        contentDescription = item.title,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                        onError = {
+                            (activeClassicCover as? String)?.takeIf { it.startsWith("http", ignoreCase = true) }?.let { badUrl ->
+                                (coverContext.applicationContext as? com.omnitrack.app.OmniTrackApplication)?.coverCache?.deleteCover(badUrl)
+                            }
+                            if (classicCoverAttempt + 1 < classicCoverCandidates.size) {
+                                classicCoverAttempt += 1
+                            } else {
+                                classicCoverFailed = true
+                                if (item.id > 0L) {
+                                    com.omnitrack.app.data.artwork.CoverAutoHealManager.requestHealLibraryCover(
+                                        context = coverContext,
+                                        mediaId = item.id,
+                                        failedUrl = (activeClassicCover as? String) ?: item.customCoverPath ?: item.coverUrl
+                                    )
+                                } else if (item.mediaType != MediaType.FANFICTION) {
+                                    com.omnitrack.app.data.artwork.CoverAutoHealManager.requestHealExternalCover(
+                                        context = coverContext,
+                                        request = com.omnitrack.app.data.artwork.ExternalCoverHealRequest(
+                                            title = item.title,
+                                            mediaType = item.mediaType,
+                                            nativeTitle = item.nativeTitle,
+                                            originCountry = item.originCountry,
+                                            anilistId = item.anilistId,
+                                            malId = item.malId,
+                                            tmdbId = item.tmdbId,
+                                            mangadexId = item.mangadexId,
+                                            vndbId = item.vndbId,
+                                            steamAppId = item.steamAppId,
+                                            openLibraryId = item.openLibraryId,
+                                            bookAuthor = item.bookAuthor,
+                                            comicVineId = item.comicVineId,
+                                            failedUrl = (activeClassicCover as? String) ?: item.coverUrl
+                                        )
+                                    )
+                                }
+                            }
+                        },
+                        onSuccess = {
+                            if (activeClassicCover is String) {
+                                onCoverLoaded(activeClassicCover)
+                            }
                         }
-                        if (classicCoverAttempt + 1 < classicCoverCandidates.size) {
-                            classicCoverAttempt += 1
-                        } else if (item.id > 0L) {
-                            com.omnitrack.app.data.artwork.CoverAutoHealManager.requestHealLibraryCover(
-                                context = coverContext,
-                                mediaId = item.id,
-                                failedUrl = (activeClassicCover as? String) ?: item.customCoverPath ?: item.coverUrl
-                            )
-                        } else if (item.mediaType != MediaType.FANFICTION) {
-                            com.omnitrack.app.data.artwork.CoverAutoHealManager.requestHealExternalCover(
-                                context = coverContext,
-                                request = com.omnitrack.app.data.artwork.ExternalCoverHealRequest(
-                                    title = item.title,
-                                    mediaType = item.mediaType,
-                                    nativeTitle = item.nativeTitle,
-                                    originCountry = item.originCountry,
-                                    anilistId = item.anilistId,
-                                    malId = item.malId,
-                                    tmdbId = item.tmdbId,
-                                    mangadexId = item.mangadexId,
-                                    vndbId = item.vndbId,
-                                    steamAppId = item.steamAppId,
-                                    openLibraryId = item.openLibraryId,
-                                    bookAuthor = item.bookAuthor,
-                                    comicVineId = item.comicVineId,
-                                    failedUrl = (activeClassicCover as? String) ?: item.coverUrl
-                                )
-                            )
-                        }
-                    },
-                    onSuccess = {
-                        if (activeClassicCover is String) {
-                            onCoverLoaded(activeClassicCover)
-                        }
-                    }
-                )
+                    )
+                }
             }
         }
 
@@ -5032,8 +5760,9 @@ private fun DetailClassicHeaderSection(
                                 model = logoRequest,
                                 contentDescription = item.title,
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(54.dp)
+                                    .fillMaxWidth(0.75f)
+                                    .widthIn(max = 280.dp)
+                                    .height(68.dp)
                                     .padding(bottom = 2.dp),
                                 contentScale = ContentScale.Fit,
                                 alignment = Alignment.CenterStart,

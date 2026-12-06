@@ -49,7 +49,9 @@ data class TrackerTokens(
     val tmdbSessionId: String? = null,
     val tmdbAccountId: String? = null,
     val igdbToken: String? = null,
-    val hardcoverToken: String? = null
+    val hardcoverToken: String? = null,
+    val mdblistToken: String? = null,
+    val mdblistRefreshToken: String? = null
 )
 
 /**
@@ -81,9 +83,12 @@ class TrackerTokenManager(private val context: Context) {
         val TMDB_PENDING_REQUEST_TOKEN = stringPreferencesKey("tmdb_pending_req_token")
         val IGDB_TOKEN = stringPreferencesKey("token_igdb")
         val HARDCOVER_TOKEN = stringPreferencesKey("token_hardcover")
+        val MDBLIST_TOKEN = stringPreferencesKey("token_mdblist")
+        val MDBLIST_REFRESH_TOKEN = stringPreferencesKey("token_mdblist_refresh")
         val COMICK_VERIFIER = stringPreferencesKey("pkce_comick_verifier")
         val MAL_VERIFIER = stringPreferencesKey("pkce_mal_verifier")
         val TRAKT_VERIFIER = stringPreferencesKey("pkce_trakt_verifier")
+        val MDBLIST_VERIFIER = stringPreferencesKey("pkce_mdblist_verifier")
         val OAUTH_STATE = stringPreferencesKey("pkce_oauth_state")
         val FANFIC_COOKIE_AO3 = stringPreferencesKey("fanfic_cookie_ao3")
         val FANFIC_COOKIE_SB = stringPreferencesKey("fanfic_cookie_sb")
@@ -91,8 +96,10 @@ class TrackerTokenManager(private val context: Context) {
         val FANFIC_COOKIE_QQ = stringPreferencesKey("fanfic_cookie_qq")
         val FANFIC_COOKIE_FFN = stringPreferencesKey("fanfic_cookie_ffn")
         val FANFIC_COOKIE_WATTPAD = stringPreferencesKey("fanfic_cookie_wattpad")
+        val FANFIC_COOKIE_ASIANFANFICS = stringPreferencesKey("fanfic_cookie_asianfanfics")
         val FANFIC_AO3_USERNAME = stringPreferencesKey("fanfic_ao3_username")
         val FANFIC_WATTPAD_USERNAME = stringPreferencesKey("fanfic_wattpad_username")
+        val FANFIC_AFF_USERNAME = stringPreferencesKey("fanfic_aff_username")
     }
 
     val tokens: Flow<TrackerTokens> = context.dataStore.data
@@ -117,7 +124,9 @@ class TrackerTokenManager(private val context: Context) {
                 tmdbSessionId = prefs[Keys.TMDB_SESSION_ID]?.let { decrypt(it) },
                 tmdbAccountId = prefs[Keys.TMDB_ACCOUNT_ID]?.let { decrypt(it) },
                 igdbToken = prefs[Keys.IGDB_TOKEN]?.let { decrypt(it) },
-                hardcoverToken = prefs[Keys.HARDCOVER_TOKEN]?.let { decrypt(it) }
+                hardcoverToken = prefs[Keys.HARDCOVER_TOKEN]?.let { decrypt(it) },
+                mdblistToken = prefs[Keys.MDBLIST_TOKEN]?.let { decrypt(it) },
+                mdblistRefreshToken = prefs[Keys.MDBLIST_REFRESH_TOKEN]?.let { decrypt(it) }
             )
         }
         .flowOn(Dispatchers.IO)
@@ -223,12 +232,23 @@ class TrackerTokenManager(private val context: Context) {
         saveToken(Keys.HARDCOVER_TOKEN, token)
     }
 
+    suspend fun saveMdblistTokens(accessToken: String?, refreshToken: String?) {
+        com.omnitrack.app.data.preferences.PreferenceManager.cachedMdblistAccessToken = accessToken?.trim().orEmpty()
+        saveToken(Keys.MDBLIST_TOKEN, accessToken)
+        if (accessToken.isNullOrBlank()) {
+            saveToken(Keys.MDBLIST_REFRESH_TOKEN, null)
+        } else if (!refreshToken.isNullOrBlank()) {
+            saveToken(Keys.MDBLIST_REFRESH_TOKEN, refreshToken)
+        }
+    }
+
     suspend fun clearTrackerToken(serviceKey: String) {
         when (serviceKey.uppercase()) {
             "ANILIST" -> saveAnilistToken(null)
             "MAL" -> saveMalTokens(null, null)
             "TRAKT" -> saveTraktTokens(null, null)
             "SIMKL" -> saveSimklTokens(null, null)
+            "MDBLIST" -> saveMdblistTokens(null, null)
             "BANGUMI" -> saveBangumiTokens(null, null)
             "COMICK" -> saveComickTokens(null, null)
             "VNDB" -> saveVndbToken(null)
@@ -247,6 +267,8 @@ class TrackerTokenManager(private val context: Context) {
     suspend fun getMalVerifier(): String? = context.dataStore.data.firstOrNull()?.get(Keys.MAL_VERIFIER)?.let { decrypt(it) }
     suspend fun saveTraktVerifier(verifier: String?) = saveToken(Keys.TRAKT_VERIFIER, verifier)
     suspend fun getTraktVerifier(): String? = context.dataStore.data.firstOrNull()?.get(Keys.TRAKT_VERIFIER)?.let { decrypt(it) }
+    suspend fun saveMdblistVerifier(verifier: String?) = saveToken(Keys.MDBLIST_VERIFIER, verifier)
+    suspend fun getMdblistVerifier(): String? = context.dataStore.data.firstOrNull()?.get(Keys.MDBLIST_VERIFIER)?.let { decrypt(it) }
     suspend fun saveOAuthState(state: String?) = saveToken(Keys.OAUTH_STATE, state)
     suspend fun getOAuthState(): String? = context.dataStore.data.firstOrNull()?.get(Keys.OAUTH_STATE)?.let { decrypt(it) }
 
@@ -257,6 +279,7 @@ class TrackerTokenManager(private val context: Context) {
         FanficSite.QQ -> Keys.FANFIC_COOKIE_QQ
         FanficSite.FFN -> Keys.FANFIC_COOKIE_FFN
         FanficSite.WATTPAD -> Keys.FANFIC_COOKIE_WATTPAD
+        FanficSite.ASIANFANFICS -> Keys.FANFIC_COOKIE_ASIANFANFICS
         FanficSite.OTHER -> null
     }
 
@@ -270,6 +293,7 @@ class TrackerTokenManager(private val context: Context) {
                 if (!prefs[Keys.FANFIC_COOKIE_QQ].isNullOrBlank()) add(FanficSite.QQ.code)
                 if (!prefs[Keys.FANFIC_COOKIE_FFN].isNullOrBlank()) add(FanficSite.FFN.code)
                 if (!prefs[Keys.FANFIC_COOKIE_WATTPAD].isNullOrBlank()) add(FanficSite.WATTPAD.code)
+                if (!prefs[Keys.FANFIC_COOKIE_ASIANFANFICS].isNullOrBlank()) add(FanficSite.ASIANFANFICS.code)
             }
         }
         .flowOn(Dispatchers.IO)
@@ -305,6 +329,17 @@ class TrackerTokenManager(private val context: Context) {
 
     suspend fun getWattpadUsername(): String? =
         context.dataStore.data.firstOrNull()?.get(Keys.FANFIC_WATTPAD_USERNAME)
+
+    suspend fun saveAffUsername(username: String?) {
+        val clean = username?.trim()?.removePrefix("@").orEmpty()
+        context.dataStore.edit { prefs ->
+            if (clean.isBlank()) prefs.remove(Keys.FANFIC_AFF_USERNAME)
+            else prefs[Keys.FANFIC_AFF_USERNAME] = clean
+        }
+    }
+
+    suspend fun getAffUsername(): String? =
+        context.dataStore.data.firstOrNull()?.get(Keys.FANFIC_AFF_USERNAME)
 
     /**
      * One-time transparent upgrade: re-encrypts any legacy v1 token entries under the
