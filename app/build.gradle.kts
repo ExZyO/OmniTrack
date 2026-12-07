@@ -32,7 +32,7 @@ android {
     }
 
     val buildVersionCode = project.findProperty("versionCode")?.toString()?.toIntOrNull() ?: 1
-    val buildVersionName = project.findProperty("versionName")?.toString() ?: "1.1.1"
+    val buildVersionName = project.findProperty("versionName")?.toString() ?: "1.1.2"
 
     defaultConfig {
         applicationId = "com.omnitrack.app"
@@ -185,6 +185,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.jsoup)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.profileinstaller)
+    implementation(libs.kotlinx.collections.immutable)
 
     debugImplementation(libs.androidx.ui.tooling)
 }

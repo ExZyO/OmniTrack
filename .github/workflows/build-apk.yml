@@ -46,7 +46,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${{ github.ref_name }}"
           else
-            TAG="v1.1.1"
+            TAG="v1.1.2"
           fi
           VERSION_NAME="${TAG#v}"
           echo "tag=$TAG" >> $GITHUB_OUTPUT
@@ -87,6 +87,7 @@ jobs:
         run: |
           mkdir -p release-output
           cp app/build/outputs/apk/release/app-release.apk release-output/OmniTrack-${{ steps.release_info.outputs.tag }}.apk
+          unzip -l release-output/OmniTrack-${{ steps.release_info.outputs.tag }}.apk | grep "assets/dexopt/baseline.prof" || (echo "ERROR: baseline.prof missing from release APK!" && exit 1)
           RELEASE_SHA256=$(sha256sum "release-output/OmniTrack-${{ steps.release_info.outputs.tag }}.apk" | awk '{print $1}')
           if [ -s RELEASE_NOTES.md ]; then
             cp RELEASE_NOTES.md release-output/notes.md

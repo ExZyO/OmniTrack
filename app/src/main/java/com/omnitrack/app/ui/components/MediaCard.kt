@@ -58,6 +58,7 @@ import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.request.crossfade
 import coil3.size.Precision
+import coil3.size.Scale
 import com.omnitrack.app.data.artwork.LosslessCoverMapper
 import com.omnitrack.app.data.db.dto.MediaCardSummary
 import com.omnitrack.app.data.db.entity.MediaItemEntity
@@ -265,24 +266,23 @@ fun MediaCard(
 
     val shape = RoundedCornerShape(cornerRadiusDp.dp)
 
-    val cardRequest = remember(activeModel, isLandscape, isDenseGrid, downsampleCovers, perf.hardwareBitmaps, perf.disableCardAnimations) {
+    val cardRequest = remember(activeModel, isLandscape, isDenseGrid, perf.hardwareBitmaps, perf.disableCardAnimations) {
         if (activeModel == null) null
-        else ImageRequest.Builder(context)
-            .data(activeModel)
-            .apply {
-                if (downsampleCovers) {
-                    val (wPx, hPx) = when {
-                        isLandscape -> 800 to 450
-                        isDenseGrid -> 380 to 560
-                        else -> 600 to 900
-                    }
-                    size(wPx, hPx)
-                    precision(Precision.INEXACT)
-                }
+        else {
+            val (wPx, hPx) = when {
+                isLandscape -> 800 to 450
+                isDenseGrid -> 380 to 560
+                else -> 600 to 900
             }
-            .allowHardware(perf.hardwareBitmaps)
-            .crossfade(!perf.disableCardAnimations)
-            .build()
+            ImageRequest.Builder(context)
+                .data(activeModel)
+                .size(wPx, hPx)
+                .scale(Scale.FILL)
+                .precision(Precision.INEXACT)
+                .allowHardware(perf.hardwareBitmaps)
+                .crossfade(!perf.disableCardAnimations)
+                .build()
+        }
     }
 
     Column(
@@ -491,8 +491,16 @@ fun MediaCard(
                         .align(Alignment.BottomStart)
                         .padding(start = 10.dp, bottom = 10.dp, end = 44.dp)
                 ) {
-                    AsyncImage(
+                    val clearlogoRequest = rememberBoundedArtworkRequest(
                         model = item.clearartUrl,
+                        widthPx = 360,
+                        heightPx = 120,
+                        scale = Scale.FIT,
+                        allowHardware = perf.hardwareBitmaps,
+                        crossfade = false
+                    )
+                    AsyncImage(
+                        model = clearlogoRequest ?: item.clearartUrl,
                         contentDescription = item.title,
                         modifier = Modifier
                             .fillMaxWidth(0.70f)
