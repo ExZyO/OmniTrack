@@ -692,6 +692,22 @@ data class CachedMultiRatings(
 fun heroRatingsCacheKey(mediaId: Long?, mediaType: MediaType, title: String): String =
     if (mediaId != null && mediaId > 0L) "id:$mediaId" else "${mediaType.name}:${title.trim().lowercase()}"
 
+@Serializable
+data class CategoryLibraryFilterState(
+    val selectedStatus: String = "ALL",
+    val filterStarted: TriStateFilter = TriStateFilter.OFF,
+    val filterCompleted: TriStateFilter = TriStateFilter.OFF,
+    val filterUnread: TriStateFilter = TriStateFilter.OFF,
+    val filterRated: TriStateFilter = TriStateFilter.OFF,
+    val filterFavorite: TriStateFilter = TriStateFilter.OFF,
+    val filterTrackers: Set<String> = emptySet(),
+    val filterIncludeCategoryIds: Set<Long> = emptySet(),
+    val filterExcludeCategoryIds: Set<Long> = emptySet(),
+    val filterGroupsOnly: Boolean = false,
+    val filterLocalEpubsOnly: Boolean = false,
+    val filterMediaTypes: Set<String> = emptySet()
+)
+
 @Immutable
 data class ChimanewLibrarySettings(
     val displayMode: LibraryDisplayMode = LibraryDisplayMode.COMPACT_GRID,
@@ -710,6 +726,7 @@ data class ChimanewLibrarySettings(
     val filterIncludeCategoryIds: Set<Long> = emptySet(),
     val filterExcludeCategoryIds: Set<Long> = emptySet(),
     val showRemainingBadge: Boolean = true,
+    val showProgressBadge: Boolean = true,
     val showTypeBadge: Boolean = false,
     val showScoreBadge: Boolean = false,
     val showQuickContinue: Boolean = false,
@@ -893,6 +910,7 @@ class PreferenceManager(private val context: Context) {
         val CHIMANEW_LIB_FILTER_CAT_INC = stringSetPreferencesKey("chimanew_lib_filter_cat_inc")
         val CHIMANEW_LIB_FILTER_CAT_EXC = stringSetPreferencesKey("chimanew_lib_filter_cat_exc")
         val CHIMANEW_LIB_SHOW_REMAINING_BADGE = booleanPreferencesKey("chimanew_lib_show_remaining_badge")
+        val CHIMANEW_LIB_SHOW_PROGRESS_BADGE = booleanPreferencesKey("chimanew_lib_show_progress_badge")
         val CHIMANEW_LIB_SHOW_TYPE_BADGE = booleanPreferencesKey("chimanew_lib_show_type_badge")
         val CHIMANEW_LIB_SHOW_SCORE_BADGE = booleanPreferencesKey("chimanew_lib_show_score_badge")
         val CHIMANEW_LIB_SHOW_QUICK_CONTINUE = booleanPreferencesKey("chimanew_lib_show_quick_continue")
@@ -920,6 +938,14 @@ class PreferenceManager(private val context: Context) {
         val HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
         val HAS_ACCEPTED_DANTOTSU_RULES = booleanPreferencesKey("has_accepted_dantotsu_rules")
         val HAS_SEEN_DISCORD_INVITE_PROMPT = booleanPreferencesKey("has_seen_discord_invite_prompt")
+        val HOME_UNIFIED_SHELF_ORDER = stringPreferencesKey("home_unified_shelf_order_json")
+        val PER_TAB_LIBRARY_FILTERS_JSON = stringPreferencesKey("per_tab_library_filters_json")
+        val HIDE_UNRATED_POSTER_RATINGS = booleanPreferencesKey("hide_unrated_poster_ratings")
+        val HIDE_USER_POSTER_RATINGS = booleanPreferencesKey("hide_user_poster_ratings")
+        val UNBOUND_TRACKER_KEYS_JSON = stringPreferencesKey("unbound_tracker_keys_json")
+        val TRACKER_AUTO_BIND_ENABLED = booleanPreferencesKey("tracker_auto_bind_enabled")
+        val TRACKER_AUTO_PULL_ENABLED = booleanPreferencesKey("tracker_auto_pull_enabled")
+        val TRACKER_AUTO_PUSH_ENABLED = booleanPreferencesKey("tracker_auto_push_enabled")
         val CROSS_MEDIUM_EDITION_ORDERS = stringPreferencesKey("cross_medium_edition_orders")
         val HERO_CLEAR_LOGO_CACHE = stringPreferencesKey("hero_clear_logo_cache")
         val HERO_MULTI_RATINGS_CACHE = stringPreferencesKey("hero_multi_ratings_cache")
@@ -2402,6 +2428,7 @@ class PreferenceManager(private val context: Context) {
                 filterExcludeCategoryIds = (prefs[PreferencesKeys.CHIMANEW_LIB_FILTER_CAT_EXC] ?: emptySet())
                     .mapNotNull { it.toLongOrNull() }.toSet(),
                 showRemainingBadge = prefs[PreferencesKeys.CHIMANEW_LIB_SHOW_REMAINING_BADGE] ?: true,
+                showProgressBadge = prefs[PreferencesKeys.CHIMANEW_LIB_SHOW_PROGRESS_BADGE] ?: true,
                 showTypeBadge = prefs[PreferencesKeys.CHIMANEW_LIB_SHOW_TYPE_BADGE] ?: false,
                 showScoreBadge = prefs[PreferencesKeys.CHIMANEW_LIB_SHOW_SCORE_BADGE] ?: false,
                 showQuickContinue = prefs[PreferencesKeys.CHIMANEW_LIB_SHOW_QUICK_CONTINUE]
@@ -2486,6 +2513,7 @@ class PreferenceManager(private val context: Context) {
         context.dataStore.edit { prefs ->
             when (key.uppercase()) {
                 "REMAINING" -> prefs[PreferencesKeys.CHIMANEW_LIB_SHOW_REMAINING_BADGE] = enabled
+                "PROGRESS" -> prefs[PreferencesKeys.CHIMANEW_LIB_SHOW_PROGRESS_BADGE] = enabled
                 "TYPE" -> prefs[PreferencesKeys.CHIMANEW_LIB_SHOW_TYPE_BADGE] = enabled
                 "SCORE" -> prefs[PreferencesKeys.CHIMANEW_LIB_SHOW_SCORE_BADGE] = enabled
                 "CONTINUE" -> {
@@ -3289,6 +3317,272 @@ class PreferenceManager(private val context: Context) {
         }
     }
 
+    private val prefJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    suspend fun removeHeroClearLogoKeys(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        val keySet = keys.toSet()
+        cachedHeroClearLogos = cachedHeroClearLogos - keySet
+        context.dataStore.edit { prefs ->
+            val raw = prefs[PreferencesKeys.HERO_CLEAR_LOGO_CACHE] ?: return@edit
+            val decoded = runCatching { prefJson.decodeFromString<Map<String, String>>(raw) }.getOrNull() ?: return@edit
+            val updated = decoded - keySet
+            cachedHeroClearLogos = updated
+            if (updated.isEmpty()) prefs.remove(PreferencesKeys.HERO_CLEAR_LOGO_CACHE)
+            else prefs[PreferencesKeys.HERO_CLEAR_LOGO_CACHE] = prefJson.encodeToString(updated)
+        }
+    }
+
+    suspend fun removeHeroMultiRatingKeys(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        val keySet = keys.toSet()
+        context.dataStore.edit { prefs ->
+            val raw = prefs[PreferencesKeys.HERO_MULTI_RATINGS_CACHE] ?: return@edit
+            val decoded = runCatching { heroRatingsJson.decodeFromString<Map<String, CachedMultiRatings>>(raw) }.getOrNull() ?: return@edit
+            val updated = decoded - keySet
+            if (updated.isEmpty()) prefs.remove(PreferencesKeys.HERO_MULTI_RATINGS_CACHE)
+            else prefs[PreferencesKeys.HERO_MULTI_RATINGS_CACHE] = heroRatingsJson.encodeToString(updated)
+        }
+    }
+
+    val homeUnifiedShelfOrder: Flow<List<String>> = context.dataStore.data
+        .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+        .map { prefs ->
+            val raw = prefs[PreferencesKeys.HOME_UNIFIED_SHELF_ORDER]
+            val parsed = if (raw.isNullOrBlank()) emptyList()
+            else runCatching { prefJson.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+            cachedHomeUnifiedShelfOrder = parsed
+            parsed
+        }
+
+    suspend fun setHomeUnifiedShelfOrder(ids: List<String>) {
+        val clean = ids.distinct()
+        cachedHomeUnifiedShelfOrder = clean
+        context.dataStore.edit { prefs ->
+            if (clean.isEmpty()) prefs.remove(PreferencesKeys.HOME_UNIFIED_SHELF_ORDER)
+            else prefs[PreferencesKeys.HOME_UNIFIED_SHELF_ORDER] = prefJson.encodeToString(clean)
+        }
+    }
+
+    val perTabLibraryFilters: Flow<Map<String, CategoryLibraryFilterState>> = context.dataStore.data
+        .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+        .map { prefs ->
+            val raw = prefs[PreferencesKeys.PER_TAB_LIBRARY_FILTERS_JSON]
+            val parsed = if (raw.isNullOrBlank()) emptyMap()
+            else runCatching { prefJson.decodeFromString<Map<String, CategoryLibraryFilterState>>(raw) }.getOrDefault(emptyMap())
+            cachedPerTabLibraryFilters = parsed
+            parsed
+        }
+
+    suspend fun updateTabLibraryFilter(
+        tabKey: String,
+        transform: (CategoryLibraryFilterState) -> CategoryLibraryFilterState
+    ) {
+        val curMap = cachedPerTabLibraryFilters.toMutableMap()
+        val nextState = transform(curMap[tabKey] ?: CategoryLibraryFilterState())
+        curMap[tabKey] = nextState
+        cachedPerTabLibraryFilters = curMap.toMap()
+        context.dataStore.edit { prefs ->
+            val existing = prefs[PreferencesKeys.PER_TAB_LIBRARY_FILTERS_JSON]?.let {
+                runCatching { prefJson.decodeFromString<Map<String, CategoryLibraryFilterState>>(it) }.getOrNull()
+            }.orEmpty().toMutableMap()
+            existing[tabKey] = transform(existing[tabKey] ?: CategoryLibraryFilterState())
+            cachedPerTabLibraryFilters = existing.toMap()
+            prefs[PreferencesKeys.PER_TAB_LIBRARY_FILTERS_JSON] = prefJson.encodeToString(existing)
+        }
+    }
+
+    suspend fun resetTabLibraryFilter(tabKey: String) {
+        val curMap = cachedPerTabLibraryFilters.toMutableMap()
+        curMap.remove(tabKey)
+        cachedPerTabLibraryFilters = curMap.toMap()
+        context.dataStore.edit { prefs ->
+            val existing = prefs[PreferencesKeys.PER_TAB_LIBRARY_FILTERS_JSON]?.let {
+                runCatching { prefJson.decodeFromString<Map<String, CategoryLibraryFilterState>>(it) }.getOrNull()
+            }.orEmpty().toMutableMap()
+            existing.remove(tabKey)
+            cachedPerTabLibraryFilters = existing.toMap()
+            if (existing.isEmpty()) prefs.remove(PreferencesKeys.PER_TAB_LIBRARY_FILTERS_JSON)
+            else prefs[PreferencesKeys.PER_TAB_LIBRARY_FILTERS_JSON] = prefJson.encodeToString(existing)
+        }
+    }
+
+    suspend fun updateAllTabsLibraryFilter(
+        tabKeys: Collection<String>,
+        transform: (CategoryLibraryFilterState) -> CategoryLibraryFilterState
+    ) {
+        if (tabKeys.isEmpty()) return
+        val curMap = cachedPerTabLibraryFilters.toMutableMap()
+        tabKeys.forEach { k -> curMap[k] = transform(curMap[k] ?: CategoryLibraryFilterState()) }
+        cachedPerTabLibraryFilters = curMap.toMap()
+        context.dataStore.edit { prefs ->
+            val existing = prefs[PreferencesKeys.PER_TAB_LIBRARY_FILTERS_JSON]?.let {
+                runCatching { prefJson.decodeFromString<Map<String, CategoryLibraryFilterState>>(it) }.getOrNull()
+            }.orEmpty().toMutableMap()
+            tabKeys.forEach { k -> existing[k] = transform(existing[k] ?: CategoryLibraryFilterState()) }
+            cachedPerTabLibraryFilters = existing.toMap()
+            prefs[PreferencesKeys.PER_TAB_LIBRARY_FILTERS_JSON] = prefJson.encodeToString(existing)
+        }
+    }
+
+    suspend fun resetAllTabsLibraryFilters() {
+        cachedPerTabLibraryFilters = emptyMap()
+        context.dataStore.edit { prefs ->
+            prefs.remove(PreferencesKeys.PER_TAB_LIBRARY_FILTERS_JSON)
+        }
+    }
+
+    val hideUnratedPosterRatings: Flow<Boolean> = context.dataStore.data
+        .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+        .map { prefs ->
+            val v = prefs[PreferencesKeys.HIDE_UNRATED_POSTER_RATINGS] ?: false
+            cachedHideUnratedPosterRatings = v
+            v
+        }
+
+    suspend fun setHideUnratedPosterRatings(hide: Boolean) {
+        cachedHideUnratedPosterRatings = hide
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.HIDE_UNRATED_POSTER_RATINGS] = hide
+        }
+    }
+
+    val hideUserPosterRatings: Flow<Boolean> = context.dataStore.data
+        .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+        .map { prefs ->
+            val v = prefs[PreferencesKeys.HIDE_USER_POSTER_RATINGS] ?: false
+            cachedHideUserPosterRatings = v
+            v
+        }
+
+    suspend fun setHideUserPosterRatings(hide: Boolean) {
+        cachedHideUserPosterRatings = hide
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.HIDE_USER_POSTER_RATINGS] = hide
+        }
+    }
+
+    val unboundTrackerKeys: Flow<Map<Long, Set<String>>> = context.dataStore.data
+        .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+        .map { prefs ->
+            val raw = prefs[PreferencesKeys.UNBOUND_TRACKER_KEYS_JSON]
+            val parsed: Map<Long, Set<String>> = if (raw.isNullOrBlank()) {
+                emptyMap()
+            } else {
+                runCatching {
+                    prefJson.decodeFromString<Map<String, List<String>>>(raw)
+                        .mapNotNull { (k, v) -> k.toLongOrNull()?.let { id -> id to v.map { it.uppercase() }.toSet() } }
+                        .toMap()
+                }.getOrDefault(emptyMap())
+            }
+            cachedUnboundTrackerKeys = parsed
+            parsed
+        }
+
+    private suspend fun mutateUnboundTrackerKeys(transform: (MutableMap<Long, Set<String>>) -> Unit) {
+        val mem = cachedUnboundTrackerKeys.toMutableMap()
+        transform(mem)
+        cachedUnboundTrackerKeys = mem.toMap()
+        context.dataStore.edit { prefs ->
+            val existing = prefs[PreferencesKeys.UNBOUND_TRACKER_KEYS_JSON]?.let { raw ->
+                runCatching {
+                    prefJson.decodeFromString<Map<String, List<String>>>(raw)
+                        .mapNotNull { (k, v) -> k.toLongOrNull()?.let { id -> id to v.map { it.uppercase() }.toSet() } }
+                        .toMap()
+                }.getOrNull()
+            }.orEmpty().toMutableMap()
+            transform(existing)
+            cachedUnboundTrackerKeys = existing.toMap()
+            if (existing.isEmpty()) {
+                prefs.remove(PreferencesKeys.UNBOUND_TRACKER_KEYS_JSON)
+            } else {
+                val encoded = existing.mapKeys { it.key.toString() }.mapValues { it.value.toList() }
+                prefs[PreferencesKeys.UNBOUND_TRACKER_KEYS_JSON] = prefJson.encodeToString(encoded)
+            }
+        }
+    }
+
+    suspend fun markAllTrackersUnbound(mediaId: Long) {
+        if (mediaId <= 0L) return
+        mutateUnboundTrackerKeys { map -> map[mediaId] = setOf("*") }
+    }
+
+    suspend fun markAllLibraryTrackersUnbound(mediaIds: Collection<Long>) {
+        val valid = mediaIds.filter { it > 0L }
+        if (valid.isEmpty()) return
+        mutateUnboundTrackerKeys { map -> valid.forEach { id -> map[id] = setOf("*") } }
+    }
+
+    suspend fun markTrackerUnbound(mediaId: Long, trackerKey: String) {
+        if (mediaId <= 0L) return
+        val key = trackerKey.trim().uppercase()
+        if (key.isBlank()) return
+        mutateUnboundTrackerKeys { map ->
+            val cur = map[mediaId].orEmpty()
+            if ("*" !in cur) map[mediaId] = cur + key
+        }
+    }
+
+    suspend fun markTrackerManuallyBound(mediaId: Long, trackerKey: String) {
+        if (mediaId <= 0L) return
+        val key = trackerKey.trim().uppercase()
+        if (key.isBlank()) return
+        mutateUnboundTrackerKeys { map ->
+            val cur = map[mediaId] ?: return@mutateUnboundTrackerKeys
+            val next = if ("*" in cur) {
+                ALL_TRACKER_SYNC_KEYS - key
+            } else {
+                cur - key
+            }
+            if (next.isEmpty()) map.remove(mediaId) else map[mediaId] = next
+        }
+    }
+
+    val trackerAutoBindEnabled: Flow<Boolean> = context.dataStore.data
+        .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+        .map { prefs ->
+            val v = prefs[PreferencesKeys.TRACKER_AUTO_BIND_ENABLED] ?: true
+            cachedTrackerAutoBindEnabled = v
+            v
+        }
+
+    suspend fun setTrackerAutoBindEnabled(enabled: Boolean) {
+        cachedTrackerAutoBindEnabled = enabled
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.TRACKER_AUTO_BIND_ENABLED] = enabled
+        }
+    }
+
+    val trackerAutoPullEnabled: Flow<Boolean> = context.dataStore.data
+        .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+        .map { prefs ->
+            val v = prefs[PreferencesKeys.TRACKER_AUTO_PULL_ENABLED] ?: true
+            cachedTrackerAutoPullEnabled = v
+            v
+        }
+
+    suspend fun setTrackerAutoPullEnabled(enabled: Boolean) {
+        cachedTrackerAutoPullEnabled = enabled
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.TRACKER_AUTO_PULL_ENABLED] = enabled
+        }
+    }
+
+    val trackerAutoPushEnabled: Flow<Boolean> = context.dataStore.data
+        .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
+        .map { prefs ->
+            val v = prefs[PreferencesKeys.TRACKER_AUTO_PUSH_ENABLED] ?: true
+            cachedTrackerAutoPushEnabled = v
+            v
+        }
+
+    suspend fun setTrackerAutoPushEnabled(enabled: Boolean) {
+        cachedTrackerAutoPushEnabled = enabled
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.TRACKER_AUTO_PUSH_ENABLED] = enabled
+        }
+    }
+
     val customMdblistClientId: Flow<String> = context.dataStore.data
         .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
         .map { prefs ->
@@ -3348,6 +3642,41 @@ class PreferenceManager(private val context: Context) {
 
         @Volatile
         var cachedHomeRows: List<HomeRowItem> = HomeLayoutDefaults.defaultRows
+
+        @Volatile
+        var cachedHomeUnifiedShelfOrder: List<String> = emptyList()
+
+        @Volatile
+        var cachedPerTabLibraryFilters: Map<String, CategoryLibraryFilterState> = emptyMap()
+
+        @Volatile
+        var cachedHideUnratedPosterRatings: Boolean = false
+
+        @Volatile
+        var cachedHideUserPosterRatings: Boolean = false
+
+        @Volatile
+        var cachedUnboundTrackerKeys: Map<Long, Set<String>> = emptyMap()
+
+        val ALL_TRACKER_SYNC_KEYS: Set<String> = setOf(
+            "ANILIST", "MAL", "BANGUMI", "SIMKL", "TRAKT",
+            "MDBLIST", "TMDB", "HARDCOVER", "VNDB", "COMICK", "STEAM", "IGDB", "OPENLIBRARY"
+        )
+
+        fun isTrackerUnbound(mediaId: Long, trackerKey: String): Boolean {
+            if (mediaId <= 0L) return false
+            val set = cachedUnboundTrackerKeys[mediaId] ?: return false
+            return "*" in set || trackerKey.trim().uppercase() in set
+        }
+
+        @Volatile
+        var cachedTrackerAutoBindEnabled: Boolean = true
+
+        @Volatile
+        var cachedTrackerAutoPullEnabled: Boolean = true
+
+        @Volatile
+        var cachedTrackerAutoPushEnabled: Boolean = true
 
         @Volatile
         var cachedThemeSettings: OmniThemeSettings = OmniThemeSettings()

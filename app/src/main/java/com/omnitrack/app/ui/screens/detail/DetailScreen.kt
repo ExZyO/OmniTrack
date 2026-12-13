@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -1308,11 +1309,6 @@ fun DetailScreen(
                             .padding(top = 10.dp)
                             .clip(CircleShape)
                             .background(AmoledBlack.copy(alpha = 0.86f))
-                            .border(
-                                width = 0.8.dp,
-                                color = if (activeRefreshing || inRefreshStage) AccentGold.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
-                                shape = CircleShape
-                            )
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -2146,18 +2142,20 @@ private fun LazyListScope.detailTopHeaderItem(
             }
 
             if (localEpubFiles.isNotEmpty() ||
-                (!uiState.isPreviewMode && (item.mediaType == MediaType.NOVEL || item.mediaType == MediaType.BOOK))
+                (!uiState.isPreviewMode && (item.mediaType == MediaType.NOVEL || item.mediaType == MediaType.BOOK || item.mediaType == MediaType.FANFICTION))
             ) {
                 val hasOnlineMeta = item.anilistId != null ||
                     item.malId != null ||
                     !item.hardcoverId.isNullOrBlank() ||
-                    !item.openLibraryId.isNullOrBlank()
+                    !item.openLibraryId.isNullOrBlank() ||
+                    !item.fanficSourceUrl.isNullOrBlank()
                 val watchedVolSet = remember(uiState.watchedEpisodes) {
                     uiState.watchedEpisodes.map { it.second }.toSet()
                 }
                 com.omnitrack.app.ui.screens.detail.components.DetailLocalEpubSection(
                     epubs = localEpubFiles,
                     hasOnlineMetadata = hasOnlineMeta,
+                    showOnlineLinkButton = item.mediaType != MediaType.FANFICTION,
                     watchedVolumes = watchedVolSet,
                     onOpenEpub = { epub ->
                         val ok = ExternalAppLauncher.launchEpubUri(
@@ -2396,6 +2394,7 @@ private fun LazyListScope.detailTrackingSectionItem(
                             onLinkMirrorUrl = { viewModel.linkFanficMirrorUrl(it) },
                             onRemoveMirror = { viewModel.removeFanficMirror(it) },
                             onToggleChapterRead = { viewModel.toggleFanficChapterRead(it) },
+                            onToggleSingleChapterRead = { viewModel.toggleSingleFanficChapterRead(it) },
                             onMarkReadUpTo = { viewModel.markFanficChaptersReadUpTo(it) },
                             onMarkAllChaptersRead = { viewModel.markAllFanficChaptersRead(it) },
                             onToggleChapterBookmark = { viewModel.toggleFanficChapterBookmark(it) },
@@ -3445,6 +3444,16 @@ private fun DetailPrimaryModalsHost(
                 modalState.showOptionsMenu = false
                 modalState.showManageSeasonsSheet = true
             },
+            onClearEntryCache = {
+                modalState.showOptionsMenu = false
+                viewModel.clearEntryCache(context) {
+                    android.widget.Toast.makeText(
+                        context,
+                        "Entry cache cleared — reloading fresh art & metadata",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
             onLinkEditions = {
                 modalState.showOptionsMenu = false
                 modalState.showLinkEditionSheet = true
@@ -4205,6 +4214,11 @@ private fun DetailSecondaryModalsHost(
                         modalState.showMultiTrackerSheet = false
                     }
                 }
+            },
+            onUnbindAllTrackers = {
+                viewModel.unbindAllTrackers {
+                    android.widget.Toast.makeText(context, "Unbound all trackers for this entry", android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         )
     }
@@ -4316,6 +4330,7 @@ private fun DetailSecondaryModalsHost(
         maxTotalProgress = item.totalProgress?.toInt(),
         currentTotalProgress = item.currentProgress.toInt(),
         onToggleEpisodeWatched = { viewModel.toggleEpisodeWatched(it) },
+        onToggleSingleEpisodeWatched = { viewModel.toggleSingleEpisodeWatched(it) },
         onMarkPreviousWatched = { viewModel.markPreviousEpisodesWatched(it) },
         onToggleSeasonWatched = { viewModel.toggleSeasonWatched(it) },
         onMarkPreviousSeasonsWatched = { seasonNum ->
@@ -4847,21 +4862,38 @@ private fun UnboxedStatsRow(
     onOpenTrackers: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val boundCount = remember(item) {
-        listOfNotNull(
-            item.anilistId,
-            item.malId,
-            item.traktId,
-            item.simklId,
-            item.tmdbId,
-            item.vndbId,
-            item.comickId,
-            item.bangumiId,
-            item.igdbId,
-            item.steamAppId,
-            item.openLibraryId,
-            item.hardcoverId
-        ).size
+    val statsCtx = LocalContext.current
+    val unboundTrackerMap by remember(statsCtx) {
+        (statsCtx.applicationContext as com.omnitrack.app.OmniTrackApplication).preferenceManager.unboundTrackerKeys
+    }.collectAsState(initial = com.omnitrack.app.data.preferences.PreferenceManager.cachedUnboundTrackerKeys)
+    val boundCount = remember(item, unboundTrackerMap) {
+        val suppressed = if (item.id > 0L) unboundTrackerMap[item.id] else null
+        fun isBound(key: String, hasId: Boolean): Boolean {
+            if (!hasId) return false
+            if (suppressed != null && ("*" in suppressed || key in suppressed)) return false
+            return true
+        }
+        var count = 0
+        if (isBound("ANILIST", item.anilistId != null)) count++
+        if (isBound("MAL", item.malId != null)) count++
+        if (isBound("TRAKT", item.traktId != null)) count++
+        if (isBound("SIMKL", item.simklId != null)) count++
+        if (isBound("TMDB", item.tmdbId != null)) count++
+        if (isBound("VNDB", !item.vndbId.isNullOrBlank())) count++
+        if (isBound("COMICK", !item.comickId.isNullOrBlank())) count++
+        if (isBound("BANGUMI", item.bangumiId != null)) count++
+        if (isBound("IGDB", item.igdbId != null)) count++
+        if (isBound("STEAM", item.steamAppId != null)) count++
+        if (isBound("OPENLIBRARY", !item.openLibraryId.isNullOrBlank())) count++
+        if (isBound("HARDCOVER", !item.hardcoverId.isNullOrBlank())) count++
+        val isVideoForMdblist = item.mediaType == MediaType.MOVIE || item.mediaType == MediaType.SHOW || item.mediaType == MediaType.ANIME
+        if (isVideoForMdblist &&
+            com.omnitrack.app.data.preferences.PreferenceManager.cachedMdblistTrackerEnabled &&
+            isBound("MDBLIST", !item.imdbId.isNullOrBlank() || item.tmdbId != null)
+        ) {
+            count++
+        }
+        count
     }
 
     Row(
@@ -6771,6 +6803,7 @@ private fun DetailOptionsMenuBottomSheet(
     onEditDetails: () -> Unit = {},
     onMatchAndEnrich: () -> Unit = {},
     onChangeArtwork: () -> Unit,
+    onClearEntryCache: () -> Unit = {},
     onToggleLayout: () -> Unit,
     onManageRatings: () -> Unit = {},
     onRemoveFromLibrary: () -> Unit
@@ -6896,6 +6929,37 @@ private fun DetailOptionsMenuBottomSheet(
                     )
                     Text(
                         text = "Pick covers/banners, pan & zoom banner focal point, swap roles",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            // 3b. Clear Entry Cache (title logo, artwork & metadata)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onClearEntryCache() }
+                    .padding(vertical = 12.dp, horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DeleteSweep,
+                    contentDescription = null,
+                    tint = AccentGold,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column {
+                    Text(
+                        text = "Clear Entry Cache",
+                        color = TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Clear cached title logo, artwork & metadata for this entry",
                         color = TextSecondary,
                         fontSize = 12.sp
                     )

@@ -60,6 +60,7 @@ fun NuvioRailPosterCard(
     coverUrl: String?,
     subtitle: String? = null,
     rating: Float? = null,
+    isUserRated: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     cardWidth: Dp = 135.dp,
@@ -273,7 +274,10 @@ fun NuvioRailPosterCard(
             }
 
             // Rating badge overlay
-            if (rating != null && rating > 0f) {
+            val hideTracker = LocalHideUnratedPosterRatings.current
+            val hideUser = LocalHideUserPosterRatings.current
+            val showRating = rating != null && rating > 0f && ((isUserRated && !hideUser) || (!isUserRated && !hideTracker))
+            if (showRating) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)

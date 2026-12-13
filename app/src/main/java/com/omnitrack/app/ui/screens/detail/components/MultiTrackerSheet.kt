@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,6 +64,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -116,6 +118,7 @@ import com.omnitrack.app.data.sync.TrackerSyncEngine
 import com.omnitrack.app.data.sync.TrackerSyncOutcome
 import com.omnitrack.app.data.sync.TrackerTokens
 import com.omnitrack.app.ui.components.repeatingClickable
+import com.omnitrack.app.ui.theme.DarkSurfaceElevated
 import com.omnitrack.app.ui.theme.AccentGold
 import com.omnitrack.app.ui.theme.AmoledBlack
 import com.omnitrack.app.ui.theme.DarkSurface
@@ -158,7 +161,8 @@ fun MultiTrackerSheet(
     backdropTargetUrl: String? = null,
     onPullFromTracker: ((String, MediaItemEntity, (MediaItemEntity?, TrackerSyncOutcome) -> Unit) -> Unit)? = null,
     onPushToTracker: ((MediaItemEntity, String?, Set<String>?, (List<TrackerSyncOutcome>) -> Unit) -> Unit)? = null,
-    onDeleteFromRemote: ((String, Boolean, MediaItemEntity, (TrackerSyncOutcome, Boolean) -> Unit) -> Unit)? = null
+    onDeleteFromRemote: ((String, Boolean, MediaItemEntity, (TrackerSyncOutcome, Boolean) -> Unit) -> Unit)? = null,
+    onUnbindAllTrackers: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -171,6 +175,9 @@ fun MultiTrackerSheet(
     val tokens by tokenManager.tokens.collectAsState(initial = TrackerTokens())
     val mdblistApiKey by app.preferenceManager.mdblistApiKey.collectAsState(initial = "")
     val mdblistTrackerEnabled by app.preferenceManager.mdblistTrackerEnabled.collectAsState(initial = false)
+    val unboundMap by app.preferenceManager.unboundTrackerKeys.collectAsState(
+        initial = com.omnitrack.app.data.preferences.PreferenceManager.cachedUnboundTrackerKeys
+    )
     var localItem by remember(item.id, item.lastUpdated, item.matchedTrackerMetaJson) { mutableStateOf(item) }
     LaunchedEffect(item) { localItem = item }
 
@@ -183,6 +190,7 @@ fun MultiTrackerSheet(
     var pullPromptAfterBind by remember { mutableStateOf<String?>(null) }
     var datePickTarget by remember { mutableStateOf<String?>(null) }
     var showExactProgressDialog by remember { mutableStateOf(false) }
+    var showUnbindAllConfirm by remember { mutableStateOf(false) }
 
     val matchedSnapshots = remember(localItem.matchedTrackerMetaJson) {
         TrackerMetadataCodec.decodeMatchedSnapshots(localItem.matchedTrackerMetaJson)
@@ -325,7 +333,10 @@ fun MultiTrackerSheet(
                 val seg = if (src.mediaType == MediaType.MOVIE) "movie" else "tv"
                 "https://www.themoviedb.org/$seg/$id"
             },
-            onUpdateBoundId = { id -> src.copy(tmdbId = id?.toLongOrNull()) }
+            onUpdateBoundId = { id ->
+                val clean = id?.trim()
+                if (clean.isNullOrBlank()) src else src.copy(tmdbId = clean.toLongOrNull() ?: src.tmdbId)
+            }
         )
         "HARDCOVER" -> TrackerDef(
             key = "HARDCOVER",
@@ -395,9 +406,12 @@ fun MultiTrackerSheet(
             browserUrlTemplate = { _ -> "https://www.igdb.com/search?q=${Uri.encode(src.title)}" },
             onUpdateBoundId = { id -> src.copy(igdbId = id?.toLongOrNull()) }
         )
+    }.let { def ->
+        val suppressed = src.id > 0L && unboundMap[src.id]?.let { "*" in it || key.uppercase() in it } == true
+        if (suppressed) def.copy(boundId = null) else def
     }
 
-    val displayedKeys = remember(primaryKeys, allOrderedKeys, showAllTrackers, localItem) {
+    val displayedKeys = remember(primaryKeys, allOrderedKeys, showAllTrackers, localItem, unboundMap) {
         if (showAllTrackers) {
             allOrderedKeys
         } else {
@@ -408,11 +422,11 @@ fun MultiTrackerSheet(
         }
     }
 
-    val trackers = remember(displayedKeys, localItem, tokens) {
+    val trackers = remember(displayedKeys, localItem, tokens, unboundMap) {
         displayedKeys.map { buildTrackerDef(it, localItem) }
     }
 
-    val allEligibleUniversalKeys = remember(localItem, tokens) {
+    val allEligibleUniversalKeys = remember(localItem, tokens, unboundMap) {
         allOrderedKeys.map { buildTrackerDef(it, localItem) }
             .filter { it.boundId != null && it.isSignedIn && it.supportsPush }
             .map { it.key }
@@ -428,6 +442,7 @@ fun MultiTrackerSheet(
 
     // Live-refresh matched remote posters & diff snapshots for bound trackers
     LaunchedEffect(localItem.id, displayedKeys, localItem.anilistId, localItem.malId, localItem.hardcoverId, localItem.tmdbId, localItem.traktId, localItem.simklId, localItem.bangumiId, localItem.vndbId) {
+        if (!com.omnitrack.app.data.preferences.PreferenceManager.cachedTrackerAutoPullEnabled) return@LaunchedEffect
         val boundKeys = displayedKeys.filter { buildTrackerDef(it, localItem).boundId != null }
         if (boundKeys.isEmpty()) return@LaunchedEffect
         val missingOrStale = boundKeys.filter { key ->
@@ -998,6 +1013,21 @@ fun MultiTrackerSheet(
                                 fontSize = 13.5.sp
                             )
                         }
+                        if (onUnbindAllTrackers != null) {
+                            OutlinedButton(
+                                onClick = { showUnbindAllConfirm = true },
+                                border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.5f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Unbind All Trackers",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
                     }
 
                     // 3h & 3i. Native Tracker Extras & Danger Footer
@@ -1007,6 +1037,9 @@ fun MultiTrackerSheet(
                         isUniversalMode = isUniversalMode,
                         matchedSnapshots = matchedSnapshots,
                         commitLocalUpdate = { commitLocalUpdate(it) },
+                        onMarkTrackerUnbound = { key ->
+                            scope.launch { app.preferenceManager.markTrackerUnbound(localItem.id, key) }
+                        },
                         onSyncStatusBanner = { syncStatusBanner = it },
                         onRequestDeleteDialog = { deleteDialogTracker = it }
                     )
@@ -1016,6 +1049,35 @@ fun MultiTrackerSheet(
     }
 
     // Native Per-Tracker Rebind Sheet
+    if (showUnbindAllConfirm && onUnbindAllTrackers != null) {
+        AlertDialog(
+            onDismissRequest = { showUnbindAllConfirm = false },
+            containerColor = DarkSurfaceElevated,
+            title = { Text("Unbind All Trackers?", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Remove all linked tracker IDs from this entry? Your local progress, rating, notes, and files will stay untouched.",
+                    color = TextSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showUnbindAllConfirm = false
+                    onUnbindAllTrackers()
+                    syncStatusBanner = true to "Unbound all trackers for this entry"
+                }) {
+                    Text("Unbind All", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnbindAllConfirm = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
     rebindTargetTracker?.let { trk ->
         SearchAndRebindBottomSheet(
             tracker = trk,
@@ -1030,6 +1092,7 @@ fun MultiTrackerSheet(
                 val nextSnaps = TrackerMetadataCodec.decodeMatchedSnapshots(withId.matchedTrackerMetaJson).toMutableMap()
                 nextSnaps[trk.key] = snap
                 val updated = withId.copy(matchedTrackerMetaJson = TrackerMetadataCodec.encodeMatchedSnapshots(nextSnaps))
+                scope.launch { app.preferenceManager.markTrackerManuallyBound(localItem.id, trk.key) }
                 commitLocalUpdate(updated)
                 rebindTargetTracker = null
                 pullPromptAfterBind = trk.key
@@ -1061,6 +1124,7 @@ fun MultiTrackerSheet(
                     Button(
                         onClick = {
                             deleteDialogTracker = null
+                            scope.launch { app.preferenceManager.markTrackerUnbound(localItem.id, trk.key) }
                             val unlinked = trk.onUpdateBoundId(null)
                             val nextSnaps = matchedSnapshots.toMutableMap().apply { remove(trk.key) }
                             val cleaned = unlinked.copy(matchedTrackerMetaJson = TrackerMetadataCodec.encodeMatchedSnapshots(nextSnaps))
@@ -1094,6 +1158,7 @@ fun MultiTrackerSheet(
                     Button(
                         onClick = {
                             deleteDialogTracker = null
+                            scope.launch { app.preferenceManager.markTrackerUnbound(localItem.id, trk.key) }
                             val unlinked = trk.onUpdateBoundId(null)
                             val runner: (String, Boolean, MediaItemEntity, (TrackerSyncOutcome, Boolean) -> Unit) -> Unit =
                                 onDeleteFromRemote ?: { k, alsoLocal, u, cb ->
@@ -2202,6 +2267,7 @@ private fun MultiTrackerExtrasAndDangerSection(
     isUniversalMode: Boolean,
     matchedSnapshots: Map<String, RemoteTrackerEntrySnapshot>,
     commitLocalUpdate: (MediaItemEntity) -> Unit,
+    onMarkTrackerUnbound: (String) -> Unit = {},
     onSyncStatusBanner: (Pair<Boolean, String>) -> Unit,
     onRequestDeleteDialog: (TrackerDef) -> Unit
 ) {
@@ -2309,6 +2375,7 @@ private fun MultiTrackerExtrasAndDangerSection(
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color.White.copy(alpha = 0.07f))
                     .clickable {
+                        onMarkTrackerUnbound(activeTracker.key)
                         val unlinked = activeTracker.onUpdateBoundId(null)
                         val nextMap = matchedSnapshots.toMutableMap().apply { remove(activeTracker.key) }
                         val cleaned = unlinked.copy(matchedTrackerMetaJson = TrackerMetadataCodec.encodeMatchedSnapshots(nextMap))

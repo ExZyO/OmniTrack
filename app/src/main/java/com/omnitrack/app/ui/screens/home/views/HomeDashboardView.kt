@@ -324,6 +324,12 @@ fun HomeDashboardView(
                 (selectedCategory == MediaType.ALL || rail.mediaType == selectedCategory)
         }
     }
+    val homePrefManager = remember(heroContext) {
+        (heroContext.applicationContext as com.omnitrack.app.OmniTrackApplication).preferenceManager
+    }
+    val homeUnifiedShelfOrder by homePrefManager.homeUnifiedShelfOrder.collectAsState(
+        initial = PreferenceManager.cachedHomeUnifiedShelfOrder
+    )
     var categoryMenuExpanded by remember { mutableStateOf(false) }
     var actionSheetItem by remember { mutableStateOf<MediaCardSummary?>(null) }
     var showHomeSwipeQueueSheet by remember { mutableStateOf(false) }
@@ -755,11 +761,37 @@ fun HomeDashboardView(
                 }
             }
 
-            // Customizable Ordered Home Shelves (respects globally hidden categories)
+            // Customizable Ordered Home Shelves (built-in + individual addon catalogs inline)
             val visibleTypesSet = visibleFilterTabs.toSet()
-            homeRows.filter { row ->
-                if (!row.isEnabled) return@filter false
-                when (row.key) {
+            val rowByName = homeRows.associateBy { it.key.name }
+            val addonRailById = visibleHomeAddonRails.associateBy { it.railId }
+            val unifiedShelfIds = resolveUnifiedHomeShelfIds(
+                baseRows = homeRows,
+                unifiedOrder = homeUnifiedShelfOrder,
+                addonRailIds = visibleHomeAddonRails.map { it.railId }
+            )
+            unifiedShelfIds.forEach { shelfId ->
+                val addonRail = addonRailById[shelfId]
+                if (addonRail != null) {
+                    item(key = "home_${addonRail.railId}", contentType = "discover_shelf") {
+                        HomeDiscoverSearchShelf(
+                            title = addonRail.title,
+                            subtitle = addonRail.addonName,
+                            actionLabel = "",
+                            items = addonRail.items,
+                            allMedia = allMedia,
+                            cardWidth = posterWidthDp,
+                            cardHeight = posterHeightDp,
+                            onActionClick = actions.onNavigateToDiscover,
+                            onItemClick = actions.onItemClick,
+                            onPreviewSearchItem = actions.onPreviewSearchItem
+                        )
+                    }
+                    return@forEach
+                }
+                val row = rowByName[shelfId] ?: return@forEach
+                if (!row.isEnabled) return@forEach
+                val allowed = when (row.key) {
                     HomeRowKey.DISCOVER_ANIME -> MediaType.ANIME in visibleTypesSet
                     HomeRowKey.DISCOVER_SHOWS -> MediaType.SHOW in visibleTypesSet
                     HomeRowKey.DISCOVER_MOVIES -> MediaType.MOVIE in visibleTypesSet
@@ -770,9 +802,10 @@ fun HomeDashboardView(
                     HomeRowKey.DISCOVER_BOOKS -> MediaType.BOOK in visibleTypesSet
                     HomeRowKey.DISCOVER_COMICS -> MediaType.COMIC in visibleTypesSet
                     HomeRowKey.DISCOVER_FANFICTION -> fanfictionEnabled && MediaType.FANFICTION in visibleTypesSet
+                    HomeRowKey.CATALOG_ADDONS -> visibleHomeAddonRails.isEmpty()
                     else -> true
                 }
-            }.forEach { row ->
+                if (!allowed) return@forEach
                 when (row.key) {
                     HomeRowKey.CONTINUE,
                     HomeRowKey.UP_NEXT,
@@ -3615,10 +3648,17 @@ private fun HeroRatingStrip(
             }
         }
     }
-    if (entries.isEmpty()) return
+    val hideTrackerHero = com.omnitrack.app.ui.components.LocalHideUnratedPosterRatings.current
+    val hideUserHero = com.omnitrack.app.ui.components.LocalHideUserPosterRatings.current
+    val filteredEntries = remember(entries, hideTrackerHero, hideUserHero) {
+        entries.filter { e ->
+            if (e.sourceLabel == "You") !hideUserHero else !hideTrackerHero
+        }
+    }
+    if (filteredEntries.isEmpty()) return
 
-    val primary = entries.lastOrNull { it.sourceLabel == "You" } ?: entries.first()
-    val primaryTracker = entries.firstOrNull { it.sourceLabel != "You" } ?: entries.first()
+    val primary = filteredEntries.lastOrNull { it.sourceLabel == "You" } ?: filteredEntries.first()
+    val primaryTracker = filteredEntries.firstOrNull { it.sourceLabel != "You" } ?: filteredEntries.first()
     val textShadow = Shadow(color = Color.Black.copy(alpha = 0.85f), blurRadius = 5f)
 
     when (format) {
@@ -3663,8 +3703,8 @@ private fun HeroRatingStrip(
         }
         3 -> {
             // Unboxed Multi-Source Strip (1:1 NuvioRatingsRow icons + optional trailing "You")
-            val trackerOnly = entries.filter { it.sourceLabel != "You" }
-            val youEntry = entries.lastOrNull { it.sourceLabel == "You" }
+            val trackerOnly = filteredEntries.filter { it.sourceLabel != "You" }
+            val youEntry = filteredEntries.lastOrNull { it.sourceLabel == "You" }
             val maxTrackers = if (compact) 3 else 5
             val shown = trackerOnly.take(maxTrackers) + listOfNotNull(youEntry)
             FlowRow(
@@ -4605,6 +4645,10 @@ private fun HomeDiscoverSearchShelf(
                     title = item.title,
                     nativeTitle = item.nativeTitle
                 )
+                val hideUserPoster = com.omnitrack.app.ui.components.LocalHideUserPosterRatings.current
+                val hideTrackerPoster = com.omnitrack.app.ui.components.LocalHideUnratedPosterRatings.current
+                val libUserRating = if (!hideUserPoster) libMatch?.userRating?.takeIf { it > 0f } else null
+                val trackerScore = if (!hideTrackerPoster) (libMatch?.communityScore ?: item.communityScore) else null
                 NuvioRailPosterCard(
                     title = item.title,
                     coverUrl = libMatch?.let { ArtworkModelResolver.preferredCover(it) } ?: item.coverUrl,
@@ -4614,7 +4658,8 @@ private fun HomeDiscoverSearchShelf(
                         item.toExternalCoverHealRequest(item.coverUrl)
                     } else null,
                     subtitle = item.bookAuthor ?: item.comicPublisher ?: (item.mediaType.displayName + (item.releaseYear?.let { " \u00B7 $it" } ?: "")),
-                    rating = libMatch?.userRating ?: libMatch?.communityScore ?: item.communityScore,
+                    rating = libUserRating ?: trackerScore,
+                    isUserRated = libUserRating != null,
                     onClick = {
                         if (libMatch != null) onItemClick(libMatch.id) else onPreviewSearchItem(item)
                     },
@@ -4662,13 +4707,18 @@ private fun MediaSummaryRail(
                     ArtworkModelResolver.preferredCover(summary)
                 }
                 val sub = remember(summary) { formatConciseProgress(summary).ifBlank { summary.mediaType.displayName } }
+                val hideUserSummary = com.omnitrack.app.ui.components.LocalHideUserPosterRatings.current
+                val hideTrackerSummary = com.omnitrack.app.ui.components.LocalHideUnratedPosterRatings.current
+                val summaryUserRating = if (!hideUserSummary) summary.userRating?.takeIf { it > 0f } else null
+                val summaryTrackerRating = if (!hideTrackerSummary) summary.communityScore else null
                 NuvioRailPosterCard(
                     title = summary.title,
                     coverUrl = cover,
                     fallbackCoverUrl = summary.coverUrl,
                     healMediaId = summary.id,
                     subtitle = sub,
-                    rating = summary.userRating ?: summary.communityScore,
+                    rating = summaryUserRating ?: summaryTrackerRating,
+                    isUserRated = summaryUserRating != null,
                     onClick = { onItemClick(summary.id) },
                     cardWidth = cardWidth,
                     cardHeight = cardHeight,
