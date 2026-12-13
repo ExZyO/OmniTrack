@@ -739,441 +739,58 @@ fun CustomEntryEditorSheet(
 
                 // Visual Novel Routes & Endings (hours strictly optional)
                 if (selectedType == MediaType.VISUAL_NOVEL) {
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.6.dp)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "ROUTES & ENDINGS",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TextSecondary,
-                                letterSpacing = 0.9.sp
-                            )
-                            if (vnRouteDrafts.isNotEmpty()) {
-                                Text(
-                                    text = "(${vnRouteDrafts.size})",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AccentGold
-                                )
-                            }
-                        }
-                        Text(
-                            text = if (showAddRouteComposer) "Close" else "+ Add Route",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = AccentGold,
-                            modifier = Modifier
-                                .clickable { showAddRouteComposer = !showAddRouteComposer }
-                                .padding(vertical = 2.dp)
-                        )
-                    }
-
-                    AnimatedVisibility(visible = showAddRouteComposer) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier.clickable { showDraftRoutePhotoPicker = true },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (!draftRoutePhoto.imageUrl.isNullOrBlank()) {
-                                        VnRoutePhotoThumb(
-                                            imageUrl = draftRoutePhoto.imageUrl,
-                                            focalX = draftRoutePhoto.focalX,
-                                            focalY = draftRoutePhoto.focalY,
-                                            zoom = draftRoutePhoto.zoom,
-                                            contentDescription = "Route Photo",
-                                            size = 48.dp,
-                                            cornerRadius = 10.dp
-                                        )
-                                    } else {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(Color.White.copy(alpha = 0.06f))
-                                                .border(0.8.dp, AccentGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.AddPhotoAlternate,
-                                                contentDescription = "Add route photo",
-                                                tint = AccentGold,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                OutlinedTextField(
-                                    value = draftRouteName,
-                                    onValueChange = { draftRouteName = it },
-                                    label = { Text("Route / Ending Name") },
-                                    singleLine = true,
-                                    colors = fieldColors,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                VN_ROUTE_TYPES.forEach { (key, label) ->
-                                    val selected = draftRouteType == key
-                                    Column(
-                                        modifier = Modifier
-                                            .width(IntrinsicSize.Max)
-                                            .clickable { draftRouteType = key },
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) AccentGold else TextSecondary
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(2.dp)
-                                                .background(if (selected) AccentGold else Color.Transparent)
-                                        )
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = draftRouteHours,
-                                    onValueChange = { next ->
-                                        if (next.length <= 6 && next.all { it.isDigit() || it == '.' }) {
-                                            draftRouteHours = next
-                                        }
-                                    },
-                                    label = { Text("Hours (optional)") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    colors = fieldColors,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier
-                                        .clickable { draftRouteCompleted = !draftRouteCompleted }
-                                        .padding(vertical = 6.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clip(CircleShape)
-                                            .background(if (draftRouteCompleted) AccentGold else Color.Transparent)
-                                            .border(
-                                                1.2.dp,
-                                                if (draftRouteCompleted) AccentGold else TextSecondary,
-                                                CircleShape
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (draftRouteCompleted) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = OnAccentColor, modifier = Modifier.size(11.dp))
-                                        }
-                                    }
-                                    Text("Done", fontSize = 12.sp, color = if (draftRouteCompleted) AccentGold else TextSecondary, fontWeight = FontWeight.SemiBold)
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier
-                                        .clickable { draftRouteSpoiler = !draftRouteSpoiler }
-                                        .padding(vertical = 6.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clip(CircleShape)
-                                            .background(if (draftRouteSpoiler) AccentGold else Color.Transparent)
-                                            .border(
-                                                1.2.dp,
-                                                if (draftRouteSpoiler) AccentGold else TextSecondary,
-                                                CircleShape
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (draftRouteSpoiler) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = OnAccentColor, modifier = Modifier.size(11.dp))
-                                        }
-                                    }
-                                    Text("Spoiler", fontSize = 12.sp, color = if (draftRouteSpoiler) AccentGold else TextSecondary, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-
-                            val canAddRoute = draftRouteName.trim().isNotBlank()
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                Button(
-                                    onClick = {
-                                        val cleanName = draftRouteName.trim()
-                                        if (cleanName.isNotEmpty()) {
-                                            vnRouteDrafts = vnRouteDrafts + CustomVnRouteDraft(
-                                                routeName = cleanName,
-                                                routeType = draftRouteType,
-                                                imageUrl = draftRoutePhoto.imageUrl,
-                                                imageFocalX = draftRoutePhoto.focalX,
-                                                imageFocalY = draftRoutePhoto.focalY,
-                                                imageZoom = draftRoutePhoto.zoom,
-                                                playtimeHours = draftRouteHours.trim().toDoubleOrNull()?.takeIf { it > 0.0 },
-                                                isCompleted = draftRouteCompleted,
-                                                isSpoiler = draftRouteSpoiler
-                                            )
-                                            draftRouteName = ""
-                                            draftRouteHours = ""
-                                            draftRouteCompleted = false
-                                            draftRouteSpoiler = false
-                                            draftRoutePhoto = VnRoutePhotoSelection(null)
-                                        }
-                                    },
-                                    enabled = canAddRoute,
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = AccentGold,
-                                        contentColor = OnAccentColor
-                                    ),
-                                    modifier = Modifier.height(36.dp)
-                                ) {
-                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Add Route", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-
-                    if (vnRouteDrafts.isEmpty() && !showAddRouteComposer) {
-                        Text(
-                            text = "No routes added \u00B7 Tap + Add Route (hours optional)",
-                            fontSize = 12.sp,
-                            color = TextMuted,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showAddRouteComposer = true }
-                                .padding(vertical = 4.dp)
-                        )
-                    } else if (vnRouteDrafts.isNotEmpty()) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            vnRouteDrafts.forEachIndexed { idx, draft ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(if (draft.isCompleted) AccentGold else Color.Transparent)
-                                            .border(
-                                                1.3.dp,
-                                                if (draft.isCompleted) AccentGold else Color.White.copy(alpha = 0.5f),
-                                                CircleShape
-                                            )
-                                            .clickable {
-                                                vnRouteDrafts = vnRouteDrafts.mapIndexed { i, itemDraft ->
-                                                    if (i == idx) itemDraft.copy(isCompleted = !itemDraft.isCompleted) else itemDraft
-                                                }
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (draft.isCompleted) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = OnAccentColor, modifier = Modifier.size(12.dp))
-                                        }
-                                    }
-
-                                    Box(
-                                        modifier = Modifier.clickable { editingDraftPhotoIndex = idx },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        VnRoutePhotoThumb(
-                                            imageUrl = draft.imageUrl,
-                                            focalX = draft.imageFocalX,
-                                            focalY = draft.imageFocalY,
-                                            zoom = draft.imageZoom,
-                                            contentDescription = draft.routeName,
-                                            size = 42.dp,
-                                            cornerRadius = 8.dp,
-                                            fallbackText = draft.routeName.take(2).uppercase()
-                                        )
-                                    }
-
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = draft.routeName,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = TextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val metaParts = buildList {
-                                            add(formatRouteTypeLabel(draft.routeType))
-                                            draft.playtimeHours?.takeIf { it > 0.0 }?.let { h ->
-                                                add(if (h % 1.0 == 0.0) "${h.toInt()}h" else String.format(Locale.US, "%.1fh", h))
-                                            }
-                                            if (draft.isSpoiler) add("Spoiler")
-                                        }
-                                        Text(
-                                            text = metaParts.joinToString(" \u00B7 "),
-                                            fontSize = 11.sp,
-                                            color = TextSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Remove route",
-                                        tint = TextMuted,
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clickable {
-                                                vnRouteDrafts = vnRouteDrafts.filterIndexed { i, _ -> i != idx }
-                                            }
-                                    )
-                                }
-                                if (idx < vnRouteDrafts.lastIndex) {
-                                    HorizontalDivider(color = Color.White.copy(alpha = 0.07f), thickness = 0.6.dp)
-                                }
-                            }
-                        }
-                    }
+                    CustomEntryVnRoutesSection(
+                        vnRouteDrafts = vnRouteDrafts,
+                        onUpdateVnRouteDrafts = { vnRouteDrafts = it },
+                        showAddRouteComposer = showAddRouteComposer,
+                        onToggleShowAddRouteComposer = { showAddRouteComposer = !showAddRouteComposer },
+                        draftRoutePhoto = draftRoutePhoto,
+                        onPickDraftPhoto = { showDraftRoutePhotoPicker = true },
+                        onEditDraftPhotoAt = { editingDraftPhotoIndex = it },
+                        draftRouteName = draftRouteName,
+                        onDraftRouteNameChange = { draftRouteName = it },
+                        draftRouteType = draftRouteType,
+                        onDraftRouteTypeChange = { draftRouteType = it },
+                        draftRouteHours = draftRouteHours,
+                        onDraftRouteHoursChange = { draftRouteHours = it },
+                        draftRouteCompleted = draftRouteCompleted,
+                        onToggleDraftCompleted = { draftRouteCompleted = !draftRouteCompleted },
+                        draftRouteSpoiler = draftRouteSpoiler,
+                        onToggleDraftSpoiler = { draftRouteSpoiler = !draftRouteSpoiler },
+                        onResetDraftInputs = {
+                            draftRouteName = ""
+                            draftRouteHours = ""
+                            draftRouteCompleted = false
+                            draftRouteSpoiler = false
+                            draftRoutePhoto = VnRoutePhotoSelection(null)
+                        },
+                        fieldColors = fieldColors
+                    )
                 }
 
                 // Custom Library Categories Multi-Select Section
                 if (availableCategories.isNotEmpty() || onCreateCategory != null) {
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.6.dp)
-                    Text(
-                        text = "LIBRARY CATEGORIES",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = TextSecondary,
-                        letterSpacing = 0.9.sp
+                    CustomEntryCategoriesSection(
+                        availableCategories = availableCategories,
+                        selectedCustomCatIds = selectedCustomCatIds,
+                        onToggleCategory = { catId ->
+                            selectedCustomCatIds = if (catId in selectedCustomCatIds) selectedCustomCatIds - catId else selectedCustomCatIds + catId
+                        },
+                        onCreateCategory = onCreateCategory,
+                        showNewCatInline = showNewCatInline,
+                        onToggleNewCatInline = { showNewCatInline = !showNewCatInline },
+                        newCatNameDraft = newCatNameDraft,
+                        onNewCatNameDraftChange = { newCatNameDraft = it },
+                        onCategoryCreated = { createdId ->
+                            if (createdId > 0L) {
+                                selectedCustomCatIds = selectedCustomCatIds + createdId
+                            }
+                        },
+                        onResetNewCatDraft = {
+                            newCatNameDraft = ""
+                            showNewCatInline = false
+                        }
                     )
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        availableCategories.forEach { cat ->
-                            val picked = cat.id in selectedCustomCatIds
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (picked) AccentGold.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f))
-                                    .clickable {
-                                        selectedCustomCatIds = if (picked) selectedCustomCatIds - cat.id else selectedCustomCatIds + cat.id
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                if (picked) {
-                                    Icon(Icons.Default.Check, contentDescription = null, tint = AccentGold, modifier = Modifier.size(13.dp))
-                                }
-                                Text(
-                                    text = cat.name,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (picked) AccentGold else TextSecondary
-                                )
-                            }
-                        }
-                        if (onCreateCategory != null) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color.White.copy(alpha = 0.06f))
-                                    .clickable { showNewCatInline = !showNewCatInline }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = null, tint = AccentGold, modifier = Modifier.size(13.dp))
-                                Text("New", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AccentGold)
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(visible = showNewCatInline && onCreateCategory != null) {
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                BasicTextField(
-                                    value = newCatNameDraft,
-                                    onValueChange = { newCatNameDraft = it },
-                                    singleLine = true,
-                                    textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
-                                    cursorBrush = SolidColor(AccentGold),
-                                    decorationBox = { inner ->
-                                        if (newCatNameDraft.isEmpty()) Text("New category name...", color = TextMuted, fontSize = 13.5.sp)
-                                        inner()
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(vertical = 6.dp)
-                                )
-                                Text(
-                                    text = "Add",
-                                    color = if (newCatNameDraft.trim().isNotEmpty()) AccentGold else TextMuted,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clickable(enabled = newCatNameDraft.trim().isNotEmpty()) {
-                                            val name = newCatNameDraft.trim()
-                                            onCreateCategory?.invoke(name) { createdId ->
-                                                if (createdId > 0L) {
-                                                    selectedCustomCatIds = selectedCustomCatIds + createdId
-                                                }
-                                            }
-                                            newCatNameDraft = ""
-                                            showNewCatInline = false
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                            HorizontalDivider(color = AccentGold.copy(alpha = 0.45f), thickness = 0.7.dp)
-                        }
-                    }
                 }
 
                 OutlinedTextField(
@@ -1409,6 +1026,532 @@ fun CustomEntryEditorSheet(
         }
     }
 
+    val activeDraftEditIdx = editingDraftPhotoIndex
+    if (showDraftRoutePhotoPicker || activeDraftEditIdx != null) {
+        CustomEntryDraftRoutePhotoHost(
+            existingItem = existingItem,
+            title = title,
+            selectedType = selectedType,
+            coverUrlInput = coverUrlInput,
+            bannerUrlInput = bannerUrlInput,
+            customCoverPath = customCoverPath,
+            customBannerPath = customBannerPath,
+            vnMeta = vnMeta,
+            vnRouteDrafts = vnRouteDrafts,
+            activeDraftEditIdx = activeDraftEditIdx,
+            draftRouteName = draftRouteName,
+            draftRoutePhoto = draftRoutePhoto,
+            onUpdateDrafts = { vnRouteDrafts = it },
+            onUpdateDraftPhoto = { draftRoutePhoto = it },
+            onDismiss = {
+                showDraftRoutePhotoPicker = false
+                editingDraftPhotoIndex = null
+            }
+        )
+    }
+
+    if (showParentPickerDialog) {
+        CustomEntryParentPickerDialog(
+            linkableSeries = linkableSeries,
+            existingItemId = existingItem?.id,
+            parentPickerQuery = parentPickerQuery,
+            onQueryChange = { parentPickerQuery = it },
+            linkedParentMediaId = linkedParentMediaId,
+            fieldColors = fieldColors,
+            onSelectParent = { id ->
+                linkedParentMediaId = id
+                if (linkedSeasonNumberStr.isBlank()) {
+                    linkedSeasonNumberStr = "2"
+                }
+                showParentPickerDialog = false
+            },
+            onDismiss = { showParentPickerDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun CustomEntryVnRoutesSection(
+    vnRouteDrafts: List<CustomVnRouteDraft>,
+    onUpdateVnRouteDrafts: (List<CustomVnRouteDraft>) -> Unit,
+    showAddRouteComposer: Boolean,
+    onToggleShowAddRouteComposer: () -> Unit,
+    draftRoutePhoto: VnRoutePhotoSelection,
+    onPickDraftPhoto: () -> Unit,
+    onEditDraftPhotoAt: (Int) -> Unit,
+    draftRouteName: String,
+    onDraftRouteNameChange: (String) -> Unit,
+    draftRouteType: String,
+    onDraftRouteTypeChange: (String) -> Unit,
+    draftRouteHours: String,
+    onDraftRouteHoursChange: (String) -> Unit,
+    draftRouteCompleted: Boolean,
+    onToggleDraftCompleted: () -> Unit,
+    draftRouteSpoiler: Boolean,
+    onToggleDraftSpoiler: () -> Unit,
+    onResetDraftInputs: () -> Unit,
+    fieldColors: androidx.compose.material3.TextFieldColors
+) {
+    HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.6.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "ROUTES & ENDINGS",
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextSecondary,
+                letterSpacing = 0.9.sp
+            )
+            if (vnRouteDrafts.isNotEmpty()) {
+                Text(
+                    text = "(${vnRouteDrafts.size})",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AccentGold
+                )
+            }
+        }
+        Text(
+            text = if (showAddRouteComposer) "Close" else "+ Add Route",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            color = AccentGold,
+            modifier = Modifier
+                .clickable(onClick = onToggleShowAddRouteComposer)
+                .padding(vertical = 2.dp)
+        )
+    }
+
+    AnimatedVisibility(visible = showAddRouteComposer) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier.clickable(onClick = onPickDraftPhoto),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (!draftRoutePhoto.imageUrl.isNullOrBlank()) {
+                        VnRoutePhotoThumb(
+                            imageUrl = draftRoutePhoto.imageUrl,
+                            focalX = draftRoutePhoto.focalX,
+                            focalY = draftRoutePhoto.focalY,
+                            zoom = draftRoutePhoto.zoom,
+                            contentDescription = "Route Photo",
+                            size = 48.dp,
+                            cornerRadius = 10.dp
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(0.8.dp, AccentGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AddPhotoAlternate,
+                                contentDescription = "Add route photo",
+                                tint = AccentGold,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = draftRouteName,
+                    onValueChange = onDraftRouteNameChange,
+                    label = { Text("Route / Ending Name") },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                VN_ROUTE_TYPES.forEach { (key, label) ->
+                    val selected = draftRouteType == key
+                    Column(
+                        modifier = Modifier
+                            .width(IntrinsicSize.Max)
+                            .clickable { onDraftRouteTypeChange(key) },
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) AccentGold else TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .background(if (selected) AccentGold else Color.Transparent)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = draftRouteHours,
+                    onValueChange = { next ->
+                        if (next.length <= 6 && next.all { it.isDigit() || it == '.' }) {
+                            onDraftRouteHoursChange(next)
+                        }
+                    },
+                    label = { Text("Hours (optional)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = fieldColors,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .clickable(onClick = onToggleDraftCompleted)
+                        .padding(vertical = 6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(if (draftRouteCompleted) AccentGold else Color.Transparent)
+                            .border(
+                                1.2.dp,
+                                if (draftRouteCompleted) AccentGold else TextSecondary,
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (draftRouteCompleted) {
+                            Icon(Icons.Default.Check, contentDescription = null, tint = OnAccentColor, modifier = Modifier.size(11.dp))
+                        }
+                    }
+                    Text("Done", fontSize = 12.sp, color = if (draftRouteCompleted) AccentGold else TextSecondary, fontWeight = FontWeight.SemiBold)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .clickable(onClick = onToggleDraftSpoiler)
+                        .padding(vertical = 6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(if (draftRouteSpoiler) AccentGold else Color.Transparent)
+                            .border(
+                                1.2.dp,
+                                if (draftRouteSpoiler) AccentGold else TextSecondary,
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (draftRouteSpoiler) {
+                            Icon(Icons.Default.Check, contentDescription = null, tint = OnAccentColor, modifier = Modifier.size(11.dp))
+                        }
+                    }
+                    Text("Spoiler", fontSize = 12.sp, color = if (draftRouteSpoiler) AccentGold else TextSecondary, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            val canAddRoute = draftRouteName.trim().isNotBlank()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Button(
+                    onClick = {
+                        val cleanName = draftRouteName.trim()
+                        if (cleanName.isNotEmpty()) {
+                            onUpdateVnRouteDrafts(
+                                vnRouteDrafts + CustomVnRouteDraft(
+                                    routeName = cleanName,
+                                    routeType = draftRouteType,
+                                    imageUrl = draftRoutePhoto.imageUrl,
+                                    imageFocalX = draftRoutePhoto.focalX,
+                                    imageFocalY = draftRoutePhoto.focalY,
+                                    imageZoom = draftRoutePhoto.zoom,
+                                    playtimeHours = draftRouteHours.trim().toDoubleOrNull()?.takeIf { it > 0.0 },
+                                    isCompleted = draftRouteCompleted,
+                                    isSpoiler = draftRouteSpoiler
+                                )
+                            )
+                            onResetDraftInputs()
+                        }
+                    },
+                    enabled = canAddRoute,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AccentGold,
+                        contentColor = OnAccentColor
+                    ),
+                    modifier = Modifier.height(36.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add Route", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    if (vnRouteDrafts.isEmpty() && !showAddRouteComposer) {
+        Text(
+            text = "No routes added \u00B7 Tap + Add Route (hours optional)",
+            fontSize = 12.sp,
+            color = TextMuted,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleShowAddRouteComposer)
+                .padding(vertical = 4.dp)
+        )
+    } else if (vnRouteDrafts.isNotEmpty()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            vnRouteDrafts.forEachIndexed { idx, draft ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(if (draft.isCompleted) AccentGold else Color.Transparent)
+                            .border(
+                                1.3.dp,
+                                if (draft.isCompleted) AccentGold else Color.White.copy(alpha = 0.5f),
+                                CircleShape
+                            )
+                            .clickable {
+                                onUpdateVnRouteDrafts(
+                                    vnRouteDrafts.mapIndexed { i, itemDraft ->
+                                        if (i == idx) itemDraft.copy(isCompleted = !itemDraft.isCompleted) else itemDraft
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (draft.isCompleted) {
+                            Icon(Icons.Default.Check, contentDescription = null, tint = OnAccentColor, modifier = Modifier.size(12.dp))
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier.clickable { onEditDraftPhotoAt(idx) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        VnRoutePhotoThumb(
+                            imageUrl = draft.imageUrl,
+                            focalX = draft.imageFocalX,
+                            focalY = draft.imageFocalY,
+                            zoom = draft.imageZoom,
+                            contentDescription = draft.routeName,
+                            size = 42.dp,
+                            cornerRadius = 8.dp,
+                            fallbackText = draft.routeName.take(2).uppercase()
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = draft.routeName,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val metaParts = buildList {
+                            add(formatRouteTypeLabel(draft.routeType))
+                            draft.playtimeHours?.takeIf { it > 0.0 }?.let { h ->
+                                add(if (h % 1.0 == 0.0) "${h.toInt()}h" else String.format(Locale.US, "%.1fh", h))
+                            }
+                            if (draft.isSpoiler) add("Spoiler")
+                        }
+                        Text(
+                            text = metaParts.joinToString(" \u00B7 "),
+                            fontSize = 11.sp,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Remove route",
+                        tint = TextMuted,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable {
+                                onUpdateVnRouteDrafts(vnRouteDrafts.filterIndexed { i, _ -> i != idx })
+                            }
+                    )
+                }
+                if (idx < vnRouteDrafts.lastIndex) {
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.07f), thickness = 0.6.dp)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CustomEntryCategoriesSection(
+    availableCategories: List<CategoryEntity>,
+    selectedCustomCatIds: Set<Long>,
+    onToggleCategory: (Long) -> Unit,
+    onCreateCategory: ((String, (Long) -> Unit) -> Unit)?,
+    showNewCatInline: Boolean,
+    onToggleNewCatInline: () -> Unit,
+    newCatNameDraft: String,
+    onNewCatNameDraftChange: (String) -> Unit,
+    onCategoryCreated: (Long) -> Unit,
+    onResetNewCatDraft: () -> Unit
+) {
+    HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.6.dp)
+    Text(
+        text = "LIBRARY CATEGORIES",
+        fontSize = 10.5.sp,
+        fontWeight = FontWeight.Bold,
+        color = TextSecondary,
+        letterSpacing = 0.9.sp
+    )
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        availableCategories.forEach { cat ->
+            val picked = cat.id in selectedCustomCatIds
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (picked) AccentGold.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f))
+                    .clickable { onToggleCategory(cat.id) }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (picked) {
+                    Icon(Icons.Default.Check, contentDescription = null, tint = AccentGold, modifier = Modifier.size(13.dp))
+                }
+                Text(
+                    text = cat.name,
+                    fontSize = 12.sp,
+                    fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
+                    color = if (picked) AccentGold else TextSecondary
+                )
+            }
+        }
+        if (onCreateCategory != null) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .clickable(onClick = onToggleNewCatInline)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, tint = AccentGold, modifier = Modifier.size(13.dp))
+                Text("New", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AccentGold)
+            }
+        }
+    }
+
+    AnimatedVisibility(visible = showNewCatInline && onCreateCategory != null) {
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                BasicTextField(
+                    value = newCatNameDraft,
+                    onValueChange = onNewCatNameDraftChange,
+                    singleLine = true,
+                    textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
+                    cursorBrush = SolidColor(AccentGold),
+                    decorationBox = { inner ->
+                        if (newCatNameDraft.isEmpty()) Text("New category name...", color = TextMuted, fontSize = 13.5.sp)
+                        inner()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 6.dp)
+                )
+                Text(
+                    text = "Add",
+                    color = if (newCatNameDraft.trim().isNotEmpty()) AccentGold else TextMuted,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clickable(enabled = newCatNameDraft.trim().isNotEmpty()) {
+                            val name = newCatNameDraft.trim()
+                            onCreateCategory?.invoke(name, onCategoryCreated)
+                            onResetNewCatDraft()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+            HorizontalDivider(color = AccentGold.copy(alpha = 0.45f), thickness = 0.7.dp)
+        }
+    }
+}
+
+@Composable
+private fun CustomEntryDraftRoutePhotoHost(
+    existingItem: MediaItemEntity?,
+    title: String,
+    selectedType: MediaType,
+    coverUrlInput: String,
+    bannerUrlInput: String,
+    customCoverPath: String?,
+    customBannerPath: String?,
+    vnMeta: com.omnitrack.app.data.model.VnDetailMeta?,
+    vnRouteDrafts: List<CustomVnRouteDraft>,
+    activeDraftEditIdx: Int?,
+    draftRouteName: String,
+    draftRoutePhoto: VnRoutePhotoSelection,
+    onUpdateDrafts: (List<CustomVnRouteDraft>) -> Unit,
+    onUpdateDraftPhoto: (VnRoutePhotoSelection) -> Unit,
+    onDismiss: () -> Unit
+) {
     val draftPhotoExtraChoices = remember(customCoverPath, coverUrlInput, customBannerPath, bannerUrlInput) {
         buildList {
             customBannerPath?.takeIf { it.isNotBlank() && it != "NONE" }?.let {
@@ -1425,42 +1568,40 @@ fun CustomEntryEditorSheet(
             }
         }
     }
-
-    val activeDraftEditIdx = editingDraftPhotoIndex
-    if (showDraftRoutePhotoPicker || activeDraftEditIdx != null) {
-        val editingDraft = activeDraftEditIdx?.let { vnRouteDrafts.getOrNull(it) }
-        val initialSel = if (editingDraft != null) {
-            VnRoutePhotoSelection(
-                imageUrl = editingDraft.imageUrl,
-                focalX = editingDraft.imageFocalX,
-                focalY = editingDraft.imageFocalY,
-                zoom = editingDraft.imageZoom
+    val editingDraft = activeDraftEditIdx?.let { vnRouteDrafts.getOrNull(it) }
+    val initialSel = if (editingDraft != null) {
+        VnRoutePhotoSelection(
+            imageUrl = editingDraft.imageUrl,
+            focalX = editingDraft.imageFocalX,
+            focalY = editingDraft.imageFocalY,
+            zoom = editingDraft.imageZoom
+        )
+    } else {
+        draftRoutePhoto
+    }
+    val sheetTitle = editingDraft?.routeName ?: draftRouteName.ifBlank { "New Route" }
+    val previewEntity = remember(existingItem, title, selectedType, coverUrlInput, bannerUrlInput, customCoverPath, customBannerPath) {
+        existingItem ?: title.trim().takeIf { it.isNotBlank() }?.let { t ->
+            MediaItemEntity(
+                title = t,
+                coverUrl = coverUrlInput.trim(),
+                bannerUrl = bannerUrlInput.trim().takeIf { it.isNotBlank() },
+                customCoverPath = customCoverPath,
+                customBannerPath = customBannerPath,
+                mediaType = selectedType
             )
-        } else {
-            draftRoutePhoto
         }
-        val sheetTitle = editingDraft?.routeName ?: draftRouteName.ifBlank { "New Route" }
-        val previewEntity = remember(existingItem, title, selectedType, coverUrlInput, bannerUrlInput, customCoverPath, customBannerPath) {
-            existingItem ?: title.trim().takeIf { it.isNotBlank() }?.let { t ->
-                MediaItemEntity(
-                    title = t,
-                    coverUrl = coverUrlInput.trim(),
-                    bannerUrl = bannerUrlInput.trim().takeIf { it.isNotBlank() },
-                    customCoverPath = customCoverPath,
-                    customBannerPath = customBannerPath,
-                    mediaType = selectedType
-                )
-            }
-        }
-        VnRoutePhotoPickerSheet(
-            routeTitle = sheetTitle,
-            initialSelection = initialSel,
-            mediaItem = previewEntity,
-            vnMeta = vnMeta,
-            extraImageCandidates = draftPhotoExtraChoices,
-            onApply = { sel ->
-                if (activeDraftEditIdx != null && activeDraftEditIdx in vnRouteDrafts.indices) {
-                    vnRouteDrafts = vnRouteDrafts.mapIndexed { i, d ->
+    }
+    VnRoutePhotoPickerSheet(
+        routeTitle = sheetTitle,
+        initialSelection = initialSel,
+        mediaItem = previewEntity,
+        vnMeta = vnMeta,
+        extraImageCandidates = draftPhotoExtraChoices,
+        onApply = { sel ->
+            if (activeDraftEditIdx != null && activeDraftEditIdx in vnRouteDrafts.indices) {
+                onUpdateDrafts(
+                    vnRouteDrafts.mapIndexed { i, d ->
                         if (i == activeDraftEditIdx) {
                             d.copy(
                                 imageUrl = sel.imageUrl,
@@ -1470,115 +1611,116 @@ fun CustomEntryEditorSheet(
                             )
                         } else d
                     }
-                } else {
-                    draftRoutePhoto = sel
-                }
-            },
-            onDismiss = {
-                showDraftRoutePhotoPicker = false
-                editingDraftPhotoIndex = null
-            }
-        )
-    }
-
-    if (showParentPickerDialog) {
-        val dialogParents = remember(linkableSeries, existingItem?.id, parentPickerQuery) {
-            val q = parentPickerQuery.trim()
-            linkableSeries.filter { s ->
-                s.id > 0L &&
-                    s.id != existingItem?.id &&
-                    s.linkedParentMediaId == null &&
-                    (q.isEmpty() || s.title.contains(q, ignoreCase = true) || s.mediaType.displayName.contains(q, ignoreCase = true))
-            }.take(80)
-        }
-        AlertDialog(
-            onDismissRequest = { showParentPickerDialog = false },
-            containerColor = Color(0xFF141418),
-            title = {
-                Text(
-                    text = "Select Parent Series",
-                    color = TextPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold
                 )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = parentPickerQuery,
-                        onValueChange = { parentPickerQuery = it },
-                        placeholder = { Text("Search your library...", color = TextMuted) },
-                        singleLine = true,
-                        colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(260.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (dialogParents.isEmpty()) {
-                            Text(
-                                text = "No matching library titles found",
-                                color = TextMuted,
-                                fontSize = 12.5.sp,
-                                modifier = Modifier.padding(vertical = 12.dp)
-                            )
-                        } else {
-                            dialogParents.forEach { candidate ->
-                                val isChosen = candidate.id == linkedParentMediaId
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (isChosen) AccentGold.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f))
-                                        .clickable {
-                                            linkedParentMediaId = candidate.id
-                                            if (linkedSeasonNumberStr.isBlank()) {
-                                                linkedSeasonNumberStr = "2"
-                                            }
-                                            showParentPickerDialog = false
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = candidate.title,
-                                            color = if (isChosen) AccentGold else TextPrimary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = candidate.mediaType.displayName,
-                                            color = TextMuted,
-                                            fontSize = 11.sp
-                                        )
-                                    }
-                                    if (isChosen) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = "Selected",
-                                            tint = AccentGold,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
+            } else {
+                onUpdateDraftPhoto(sel)
+            }
+        },
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
+private fun CustomEntryParentPickerDialog(
+    linkableSeries: List<com.omnitrack.app.data.db.dto.MediaCardSummary>,
+    existingItemId: Long?,
+    parentPickerQuery: String,
+    onQueryChange: (String) -> Unit,
+    linkedParentMediaId: Long?,
+    fieldColors: androidx.compose.material3.TextFieldColors,
+    onSelectParent: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val dialogParents = remember(linkableSeries, existingItemId, parentPickerQuery) {
+        val q = parentPickerQuery.trim()
+        linkableSeries.filter { s ->
+            s.id > 0L &&
+                s.id != existingItemId &&
+                s.linkedParentMediaId == null &&
+                (q.isEmpty() || s.title.contains(q, ignoreCase = true) || s.mediaType.displayName.contains(q, ignoreCase = true))
+        }.take(80)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF141418),
+        title = {
+            Text(
+                text = "Select Parent Series",
+                color = TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = parentPickerQuery,
+                    onValueChange = onQueryChange,
+                    placeholder = { Text("Search your library...", color = TextMuted) },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (dialogParents.isEmpty()) {
+                        Text(
+                            text = "No matching library titles found",
+                            color = TextMuted,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+                    } else {
+                        dialogParents.forEach { candidate ->
+                            val isChosen = candidate.id == linkedParentMediaId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isChosen) AccentGold.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f))
+                                    .clickable { onSelectParent(candidate.id) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = candidate.title,
+                                        color = if (isChosen) AccentGold else TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = candidate.mediaType.displayName,
+                                        color = TextMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                if (isChosen) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Selected",
+                                        tint = AccentGold,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                 }
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showParentPickerDialog = false }) {
-                    Text("Close", color = AccentGold)
-                }
             }
-        )
-    }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = AccentGold)
+            }
+        }
+    )
 }

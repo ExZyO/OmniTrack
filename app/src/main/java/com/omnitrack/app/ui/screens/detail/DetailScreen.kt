@@ -14,7 +14,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -56,8 +60,10 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StopCircle
@@ -701,68 +707,42 @@ fun DetailScreen(
         stepBackOneLevel()
     }
 
-    // Kinematic horizontal & vertical swipe physics (bilateral entry switching & Poweramp pull-down to dismiss)
+    // Kinematic horizontal & vertical swipe physics (Poweramp bilateral switching & 2-stage pull-down: Back / Deep-Pull Refresh)
     val animatableOffsetX = remember { Animatable(0f) }
-    var dragOffsetY by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    val animatedDragOffsetY by animateFloatAsState(
-        targetValue = dragOffsetY,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "verticalDismiss"
-    )
+    val pullDownY = remember { Animatable(0f) }
+    val pullDensity = LocalDensity.current
+    val pullDeadZonePx = remember(pullDensity) { with(pullDensity) { 8.dp.toPx() } }
+    val pullBackRawPx = remember(pullDensity) { with(pullDensity) { 110.dp.toPx() } }
+    val pullRefreshRawPx = remember(pullDensity) { with(pullDensity) { 225.dp.toPx() } }
+    val visualBackThresholdPx = pullBackRawPx * 0.62f
+    val visualRefreshThresholdPx = visualBackThresholdPx + (pullRefreshRawPx - pullBackRawPx) * 0.34f
+    val pullFlickVelocityPx = remember(pullDensity) { with(pullDensity) { 500.dp.toPx() } }
 
-    var isPullDownArmed by remember { mutableStateOf(false) }
-    var scrollConsumedInGesture by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-
-    val nestedScrollConnection = remember {
-        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
-            override fun onPreScroll(
-                available: Offset,
-                source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
-            ): Offset {
-                // If not at top of list, this gesture is scrolling content, so disarm pull-down
-                if (!isAtTopOfList()) {
-                    isPullDownArmed = false
+    val isPullRefreshingDetails by viewModel.isPullRefreshingDetails.collectAsState()
+    val currentSupportsFanficRefresh = item != null && (
+        item.mediaType == MediaType.FANFICTION ||
+            (item.mediaType == MediaType.NOVEL && !item.fanficSourceUrl.isNullOrBlank())
+        )
+    val currentSupportsPullRefresh = item != null && (currentSupportsFanficRefresh || (item.id > 0L && !uiState.isPreviewMode))
+    val latestSupportsPullRefresh by rememberUpdatedState(currentSupportsPullRefresh)
+    val latestIsAtTop by rememberUpdatedState(isAtTopOfList)
+    val latestTriggerDetailsRefresh by rememberUpdatedState(
+        newValue = {
+            if (currentSupportsFanficRefresh) {
+                viewModel.checkFanficUpdates()
+            } else {
+                viewModel.pullToRefreshDetails(context) { msg ->
+                    if (!msg.isNullOrBlank()) {
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
                 }
-                return Offset.Zero
-            }
-
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
-            ): Offset {
-                if (consumed.y != 0f) {
-                    scrollConsumedInGesture += kotlin.math.abs(consumed.y)
-                }
-                // Arm pull-down ONLY if zero scroll was consumed in this gesture AND list is at top
-                if (source == androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput &&
-                    scrollConsumedInGesture == 0f &&
-                    isAtTopOfList() &&
-                    available.y > 0
-                ) {
-                    isPullDownArmed = true
-                }
-
-                // Only accumulate dismiss drag if gesture strictly started at top with zero prior scroll
-                if (isPullDownArmed && available.y > 0 && isAtTopOfList()) {
-                    dragOffsetY += available.y * 0.5f
-                    return Offset(0f, available.y)
-                }
-                return Offset.Zero
-            }
-
-            override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
-                val shouldDismiss = isPullDownArmed && dragOffsetY > 160f
-                isPullDownArmed = false
-                dragOffsetY = 0f
-                scrollConsumedInGesture = 0f
-                if (shouldDismiss) {
-                    latestStepBack()
-                }
-                return androidx.compose.ui.unit.Velocity.Zero
             }
         }
-    }
+    )
+
+    var isHorizontalDragging by remember { mutableStateOf(false) }
+    var activeSwipeJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var pendingNavDir by remember { androidx.compose.runtime.mutableIntStateOf(0) }
 
     var frozenPrevPreview by remember { mutableStateOf<MediaItemEntity?>(null) }
     var frozenNextPreview by remember { mutableStateOf<MediaItemEntity?>(null) }
@@ -819,8 +799,10 @@ fun DetailScreen(
     LaunchedEffect(item?.id) {
         val switchedEntry = gestureBaseItemId != null && item?.id != gestureBaseItemId
         gestureBaseItemId = item?.id
-        animatableOffsetX.snapTo(0f)
-        dragOffsetY = 0f
+        if (!isHorizontalDragging) {
+            animatableOffsetX.snapTo(0f)
+        }
+        pullDownY.snapTo(0f)
         if (switchedEntry && !isAtTopOfList()) {
             lazyListState.scrollToItem(0)
         }
@@ -856,6 +838,7 @@ fun DetailScreen(
         val activePrevPreview = frozenPrevPreview ?: uiState.previousItem
         val activeNextPreview = frozenNextPreview ?: uiState.nextItem
 
+        val currentPullY = pullDownY.value.coerceAtLeast(0f)
         // 1. PREVIOUS SIBLING PREVIEW (Slides in from the left when user drags right)
         if (uiState.hasPreviousEntry && activePrevPreview != null && currentOffsetX > 0f) {
             Box(
@@ -863,7 +846,7 @@ fun DetailScreen(
                     .fillMaxSize()
                     .graphicsLayer {
                         translationX = currentOffsetX - screenWidthPx
-                        translationY = animatedDragOffsetY.coerceAtLeast(0f)
+                        translationY = currentPullY
                     }
             ) {
                 SiblingDetailPreview(
@@ -881,7 +864,7 @@ fun DetailScreen(
                     .fillMaxSize()
                     .graphicsLayer {
                         translationX = currentOffsetX + screenWidthPx
-                        translationY = animatedDragOffsetY.coerceAtLeast(0f)
+                        translationY = currentPullY
                     }
             ) {
                 SiblingDetailPreview(
@@ -893,108 +876,248 @@ fun DetailScreen(
         }
 
         // 3. CURRENT ACTIVE ENTRY
+        val latestHasPrev by rememberUpdatedState(uiState.hasPreviousEntry)
+        val latestHasNext by rememberUpdatedState(uiState.hasNextEntry)
+        val horizontalFlickPx = remember(density) { with(density) { 500.dp.toPx() } }
+        val backSwipeThresholdPx = remember(density) { with(density) { 96.dp.toPx() } }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    translationX = currentOffsetX
-                    translationY = animatedDragOffsetY.coerceAtLeast(0f)
-                    val dismissScale = (1f - (animatedDragOffsetY.coerceAtLeast(0f) / 1000f * 0.12f)).coerceIn(0.88f, 1f)
-                    val dismissAlpha = (1f - (animatedDragOffsetY.coerceAtLeast(0f) / 800f * 0.35f)).coerceIn(0.65f, 1f)
-                    scaleX = dismissScale
-                    scaleY = dismissScale
-                    alpha = dismissAlpha
+                // Stationary outer pull-down tracker (BEFORE graphicsLayer -> zero coordinate feedback loop!)
+                .pointerInput(Unit) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(
+                            requireUnconsumed = false,
+                            pass = PointerEventPass.Initial
+                        )
+                        val startPos = down.position
+                        val startedAtTop = latestIsAtTop()
+                        var lockMode = 0 // 0 = undecided, 1 = pull_down, 2 = passthrough
+                        var hasBackHaptic = false
+                        var hasRefreshHaptic = false
+                        var lastRawPull = 0f
+                        velocityTracker.resetTracking()
+                        velocityTracker.addPosition(down.uptimeMillis, startPos)
+
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+                            if (change.changedToUpIgnoreConsumed()) {
+                                if (lockMode == 1) {
+                                    change.consume()
+                                    val vy = velocityTracker.calculateVelocity().y
+                                    val supportsRefresh = latestSupportsPullRefresh
+                                    val shouldRefresh = supportsRefresh &&
+                                        lastRawPull >= pullRefreshRawPx &&
+                                        vy < pullFlickVelocityPx * 1.5f
+                                    val shouldGoBack = !shouldRefresh && (
+                                        lastRawPull >= pullBackRawPx ||
+                                            (lastRawPull >= pullDeadZonePx && vy >= pullFlickVelocityPx)
+                                        )
+                                    if (shouldRefresh) {
+                                        coroutineScope.launch {
+                                            pullDownY.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = tween(durationMillis = 200, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                                            )
+                                        }
+                                        latestTriggerDetailsRefresh()
+                                    } else if (shouldGoBack) {
+                                        coroutineScope.launch { pullDownY.snapTo(0f) }
+                                        latestStepBack()
+                                    } else {
+                                        coroutineScope.launch {
+                                            pullDownY.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = tween(durationMillis = 200, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                                            )
+                                        }
+                                    }
+                                }
+                                break
+                            }
+                            if (event.changes.count { it.pressed } > 1) {
+                                if (lockMode == 1) {
+                                    coroutineScope.launch {
+                                        pullDownY.animateTo(0f, tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                                    }
+                                }
+                                break
+                            }
+
+                            val dx = change.position.x - startPos.x
+                            val dy = change.position.y - startPos.y
+                            if (lockMode == 0) {
+                                if (startedAtTop && latestIsAtTop() && dy > touchSlop && dy > kotlin.math.abs(dx) * 1.25f) {
+                                    lockMode = 1
+                                } else if (kotlin.math.abs(dx) > touchSlop || dy < -touchSlop || !startedAtTop) {
+                                    lockMode = 2
+                                }
+                            }
+                            if (lockMode == 1) {
+                                change.consume()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                val rawPull = (dy - touchSlop).coerceAtLeast(0f)
+                                lastRawPull = rawPull
+                                val maxExtra = if (latestSupportsPullRefresh) {
+                                    (pullRefreshRawPx - pullBackRawPx) * 0.34f + with(pullDensity) { 28.dp.toPx() }
+                                } else {
+                                    with(pullDensity) { 36.dp.toPx() }
+                                }
+                                val visualY = if (rawPull <= pullBackRawPx) {
+                                    rawPull * 0.62f
+                                } else {
+                                    visualBackThresholdPx + ((rawPull - pullBackRawPx) * 0.34f).coerceAtMost(maxExtra)
+                                }
+                                coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                                    pullDownY.snapTo(visualY)
+                                }
+                                if (latestSupportsPullRefresh && rawPull >= pullRefreshRawPx) {
+                                    if (!hasRefreshHaptic) {
+                                        hasRefreshHaptic = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
+                                } else {
+                                    hasRefreshHaptic = false
+                                    if (rawPull >= pullBackRawPx) {
+                                        if (!hasBackHaptic) {
+                                            hasBackHaptic = true
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    } else {
+                                        hasBackHaptic = false
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                .nestedScroll(nestedScrollConnection)
-                .pointerInput(item?.id) {
+                // Stationary outer horizontal swipe (key = Unit so rapid swipes never cancel mid-drag!)
+                .pointerInput(Unit) {
+                    val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                    var rawDragX = 0f
                     detectHorizontalDragGestures(
+                        onDragStart = {
+                            activeSwipeJob?.cancel()
+                            activeSwipeJob = null
+                            if (pendingNavDir != 0) {
+                                val dir = pendingNavDir
+                                pendingNavDir = 0
+                                if (!isAtTopOfList()) {
+                                    coroutineScope.launch { lazyListState.scrollToItem(0) }
+                                }
+                                if (dir < 0) viewModel.navigateToPrevious() else viewModel.navigateToNext()
+                                coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                                    animatableOffsetX.snapTo(0f)
+                                }
+                            }
+                            isHorizontalDragging = true
+                            velocityTracker.resetTracking()
+                            rawDragX = 0f
+                        },
                         onDragEnd = {
+                            isHorizontalDragging = false
                             val currentX = animatableOffsetX.value
-                            val threshold = screenWidthPx * 0.18f
+                            val vx = velocityTracker.calculateVelocity().x
+                            val projectedX = currentX + vx * 0.14f
+                            val distThreshold = screenWidthPx * 0.20f
+                            val projThreshold = screenWidthPx * 0.28f
                             when {
                                 // Swiping right: navigate to previous sibling entry
-                                currentX > threshold && uiState.hasPreviousEntry -> {
-                                    coroutineScope.launch {
+                                latestHasPrev && (currentX > distThreshold || (currentX > 24f && vx > horizontalFlickPx) || projectedX > projThreshold) -> {
+                                    pendingNavDir = -1
+                                    activeSwipeJob = coroutineScope.launch {
                                         animatableOffsetX.animateTo(
                                             targetValue = screenWidthPx,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMediumLow
-                                            )
+                                            animationSpec = tween(durationMillis = 155, easing = androidx.compose.animation.core.FastOutSlowInEasing)
                                         )
-                                        if (!isAtTopOfList()) {
-                                            lazyListState.scrollToItem(0)
-                                        }
-                                        val navigated = viewModel.navigateToPrevious()
-                                        if (!navigated) {
-                                            animatableOffsetX.snapTo(0f)
+                                        if (pendingNavDir == -1) {
+                                            pendingNavDir = 0
+                                            if (!isAtTopOfList()) {
+                                                lazyListState.scrollToItem(0)
+                                            }
+                                            val navigated = viewModel.navigateToPrevious()
+                                            if (!navigated) {
+                                                animatableOffsetX.snapTo(0f)
+                                            }
                                         }
                                     }
                                 }
                                 // Swiping left: navigate to next sibling entry
-                                currentX < -threshold && uiState.hasNextEntry -> {
-                                    coroutineScope.launch {
+                                latestHasNext && (currentX < -distThreshold || (currentX < -24f && vx < -horizontalFlickPx) || projectedX < -projThreshold) -> {
+                                    pendingNavDir = 1
+                                    activeSwipeJob = coroutineScope.launch {
                                         animatableOffsetX.animateTo(
                                             targetValue = -screenWidthPx,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMediumLow
-                                            )
+                                            animationSpec = tween(durationMillis = 155, easing = androidx.compose.animation.core.FastOutSlowInEasing)
                                         )
-                                        if (!isAtTopOfList()) {
-                                            lazyListState.scrollToItem(0)
-                                        }
-                                        val navigated = viewModel.navigateToNext()
-                                        if (!navigated) {
-                                            animatableOffsetX.snapTo(0f)
+                                        if (pendingNavDir == 1) {
+                                            pendingNavDir = 0
+                                            if (!isAtTopOfList()) {
+                                                lazyListState.scrollToItem(0)
+                                            }
+                                            val navigated = viewModel.navigateToNext()
+                                            if (!navigated) {
+                                                animatableOffsetX.snapTo(0f)
+                                            }
                                         }
                                     }
                                 }
-                                // Swiping right past threshold when at start of single-entry list: step back one level
-                                currentX > 180f && !uiState.hasPreviousEntry -> {
-                                    coroutineScope.launch {
+                                // Swiping right when at start of list: step back one level
+                                !latestHasPrev && (currentX > backSwipeThresholdPx || (currentX > 24f && vx > horizontalFlickPx)) -> {
+                                    activeSwipeJob = coroutineScope.launch {
                                         animatableOffsetX.animateTo(
                                             targetValue = screenWidthPx,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMediumLow
-                                            )
+                                            animationSpec = tween(durationMillis = 155, easing = androidx.compose.animation.core.FastOutSlowInEasing)
                                         )
                                         latestStepBack()
                                         animatableOffsetX.snapTo(0f)
                                     }
                                 }
                                 else -> {
-                                    coroutineScope.launch {
+                                    activeSwipeJob = coroutineScope.launch {
                                         animatableOffsetX.animateTo(
                                             targetValue = 0f,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                stiffness = Spring.StiffnessMediumLow
-                                            )
+                                            animationSpec = tween(durationMillis = 180, easing = androidx.compose.animation.core.FastOutSlowInEasing)
                                         )
                                     }
                                 }
                             }
                         },
                         onDragCancel = {
-                            coroutineScope.launch {
+                            isHorizontalDragging = false
+                            activeSwipeJob = coroutineScope.launch {
                                 animatableOffsetX.animateTo(
                                     targetValue = 0f,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
+                                    animationSpec = tween(durationMillis = 180, easing = androidx.compose.animation.core.FastOutSlowInEasing)
                                 )
                             }
                         },
                         onHorizontalDrag = { change, dragAmount ->
-                            coroutineScope.launch {
-                                animatableOffsetX.snapTo(animatableOffsetX.value + dragAmount)
+                            rawDragX += dragAmount
+                            velocityTracker.addPosition(change.uptimeMillis, Offset(rawDragX, 0f))
+                            val damped = if (animatableOffsetX.value + dragAmount < 0f && !latestHasNext) {
+                                dragAmount * 0.30f
+                            } else {
+                                dragAmount
+                            }
+                            coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                                animatableOffsetX.snapTo(animatableOffsetX.value + damped)
                             }
                             change.consume()
                         }
                     )
+                }
+                .graphicsLayer {
+                    translationX = currentOffsetX
+                    translationY = currentPullY
+                    val dismissScale = (1f - (currentPullY / 1100f * 0.10f)).coerceIn(0.90f, 1f)
+                    val dismissAlpha = (1f - (currentPullY / 900f * 0.30f)).coerceIn(0.70f, 1f)
+                    scaleX = dismissScale
+                    scaleY = dismissScale
+                    alpha = dismissAlpha
                 }
         ) {
             if ((uiState.isLoading && item == null) || isTransitionLoading) {
@@ -1082,12 +1205,9 @@ fun DetailScreen(
                 else if (lazyListState.firstVisibleItemIndex > 0) 1400f
                 else lazyListState.firstVisibleItemScrollOffset.toFloat()
             }
-            val supportsFanficPullRefresh = item.mediaType == MediaType.FANFICTION ||
-                (item.mediaType == MediaType.NOVEL && !item.fanficSourceUrl.isNullOrBlank())
-            val supportsPullRefresh = supportsFanficPullRefresh || (item.id > 0L && !uiState.isPreviewMode)
-            val isPullRefreshingDetails by viewModel.isPullRefreshingDetails.collectAsState()
+            val supportsPullRefresh = currentSupportsPullRefresh
             val detailStretchPx: () -> Float = {
-                if (!animateHeroScroll || supportsPullRefresh) 0f else heroStretchState.stretchPx
+                if (!animateHeroScroll) 0f else (pullDownY.value * 0.45f).coerceAtLeast(0f)
             }
 
             val openAuthorOnTap: (String, String?) -> Unit = { rawName, roleHint ->
@@ -1120,146 +1240,127 @@ fun DetailScreen(
                 }
             }
 
-            if (supportsPullRefresh) {
-                @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-                androidx.compose.material3.pulltorefresh.PullToRefreshBox(
-                    isRefreshing = fanficAuxState.isCheckingUpdates || isPullRefreshingDetails,
-                    onRefresh = {
-                        if (supportsFanficPullRefresh) {
-                            viewModel.checkFanficUpdates()
-                        } else {
-                            viewModel.pullToRefreshDetails(context) { msg ->
-                                if (!msg.isNullOrBlank()) {
-                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                }
+            Box(modifier = Modifier.fillMaxSize()) {
+                DetailScrollBody(
+                    item = item,
+                    uiState = uiState,
+                    fanficAuxState = fanficAuxState,
+                    presentationSettings = presentationSettings,
+                    effectiveCover = effectiveCover,
+                    backdropTargetUrl = backdropTargetUrl,
+                    coverImageModel = coverImageModel,
+                    coverCache = coverCache,
+                    dominantAccent = dominantAccent,
+                    vnSpoilerLevel = vnSpoilerLevel,
+                    vnNsfwFilterMode = vnNsfwFilterMode,
+                    hiddenRatingSources = hiddenRatingSources,
+                    episodeLayoutMode = episodeLayoutMode,
+                    episodeLayoutScale = episodeLayoutScale,
+                    editionsSwitcherStyle = editionsSwitcherStyle,
+                    customEditionLabels = customEditionLabels,
+                    visibleSeasons = visibleSeasons,
+                    allCustomizedSeasons = allCustomizedSeasons,
+                    hiddenSeasonsCount = hiddenSeasonsCount,
+                    canCustomizeSeasons = canCustomizeSeasons,
+                    isReadingType = isReadingType,
+                    isLightNovelVolumeMode = isLightNovelVolumeMode,
+                    fallbackSeriesCover = fallbackSeriesCover,
+                    localEpubFiles = localEpubFiles,
+                    localBooksSettings = localBooksSettings,
+                    localEpubByVolumeNumber = localEpubByVolumeNumber,
+                    mergedEpisodeMeta = mergedEpisodeMeta,
+                    seasonMetaMap = seasonMetaMap,
+                    siblingSeasonEntities = siblingSeasonEntities,
+                    crossMediumEditions = crossMediumEditions,
+                    watchProviders = watchProviders,
+                    watchRegionPref = watchRegionPref,
+                    isLoadingWatchProviders = isLoadingWatchProviders,
+                    awards = awards,
+                    isCommentsLoading = isCommentsLoading,
+                    sectionsReady = sectionsReady,
+                    animateHeroScroll = animateHeroScroll,
+                    detailScrollPx = detailScrollPx,
+                    detailStretchPx = detailStretchPx,
+                    lazyListState = lazyListState,
+                    seriesUiState = seriesUiState,
+                    modalState = modalState,
+                    prefManager = prefManager,
+                    viewModel = viewModel,
+                    onSearchInDiscover = onSearchInDiscover,
+                    onOpenAuthorOnTap = openAuthorOnTap,
+                    onLaunchManualEpubPicker = { manualEpubPickerLauncher.launch(arrayOf("application/epub+zip", "*/*")) },
+                    onPushSheet = pushSheet,
+                    onPushPreview = pushPreview,
+                    onPushRelationPreview = pushRelationPreview,
+                    onPushLibraryEntry = pushLibraryEntry,
+                    onResetNavHistory = { navHistory.clear() },
+                    onBack = onBack
+                )
+
+                val activeRefreshing = fanficAuxState.isCheckingUpdates || isPullRefreshingDetails
+                if (activeRefreshing || currentPullY > pullDeadZonePx) {
+                    val inRefreshStage = supportsPullRefresh && currentPullY >= visualRefreshThresholdPx
+                    val inBackStage = !inRefreshStage && currentPullY >= visualBackThresholdPx
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(top = 10.dp)
+                            .clip(CircleShape)
+                            .background(AmoledBlack.copy(alpha = 0.86f))
+                            .border(
+                                width = 0.8.dp,
+                                color = if (activeRefreshing || inRefreshStage) AccentGold.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
+                                shape = CircleShape
+                            )
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        when {
+                            activeRefreshing -> {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    color = AccentGold,
+                                    strokeWidth = 1.8.dp
+                                )
+                                Text(
+                                    text = "Refreshing",
+                                    color = AccentGold,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            inRefreshStage -> {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    tint = AccentGold,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Refresh",
+                                    color = AccentGold,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            else -> {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = if (inBackStage) TextPrimary else TextSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Back",
+                                    color = if (inBackStage) TextPrimary else TextSecondary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (inBackStage) FontWeight.Bold else FontWeight.Medium
+                                )
                             }
                         }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    DetailScrollBody(
-                        item = item,
-                        uiState = uiState,
-                        fanficAuxState = fanficAuxState,
-                        presentationSettings = presentationSettings,
-                        effectiveCover = effectiveCover,
-                        backdropTargetUrl = backdropTargetUrl,
-                        coverImageModel = coverImageModel,
-                        coverCache = coverCache,
-                        dominantAccent = dominantAccent,
-                        vnSpoilerLevel = vnSpoilerLevel,
-                        vnNsfwFilterMode = vnNsfwFilterMode,
-                        hiddenRatingSources = hiddenRatingSources,
-                        episodeLayoutMode = episodeLayoutMode,
-                        episodeLayoutScale = episodeLayoutScale,
-                        editionsSwitcherStyle = editionsSwitcherStyle,
-                        customEditionLabels = customEditionLabels,
-                        visibleSeasons = visibleSeasons,
-                        allCustomizedSeasons = allCustomizedSeasons,
-                        hiddenSeasonsCount = hiddenSeasonsCount,
-                        canCustomizeSeasons = canCustomizeSeasons,
-                        isReadingType = isReadingType,
-                        isLightNovelVolumeMode = isLightNovelVolumeMode,
-                        fallbackSeriesCover = fallbackSeriesCover,
-                        localEpubFiles = localEpubFiles,
-                        localBooksSettings = localBooksSettings,
-                        localEpubByVolumeNumber = localEpubByVolumeNumber,
-                        mergedEpisodeMeta = mergedEpisodeMeta,
-                        seasonMetaMap = seasonMetaMap,
-                        siblingSeasonEntities = siblingSeasonEntities,
-                        crossMediumEditions = crossMediumEditions,
-                        watchProviders = watchProviders,
-                        watchRegionPref = watchRegionPref,
-                        isLoadingWatchProviders = isLoadingWatchProviders,
-                        awards = awards,
-                        isCommentsLoading = isCommentsLoading,
-                        sectionsReady = sectionsReady,
-                        animateHeroScroll = animateHeroScroll,
-                        detailScrollPx = detailScrollPx,
-                        detailStretchPx = detailStretchPx,
-                        lazyListState = lazyListState,
-                        seriesUiState = seriesUiState,
-                        modalState = modalState,
-                        prefManager = prefManager,
-                        viewModel = viewModel,
-                        onSearchInDiscover = onSearchInDiscover,
-                        onOpenAuthorOnTap = openAuthorOnTap,
-                        onLaunchManualEpubPicker = { manualEpubPickerLauncher.launch(arrayOf("application/epub+zip", "*/*")) },
-                        onPushSheet = pushSheet,
-                        onPushPreview = pushPreview,
-                        onPushRelationPreview = pushRelationPreview,
-                        onPushLibraryEntry = pushLibraryEntry,
-                        onResetNavHistory = { navHistory.clear() },
-                        onBack = onBack
-                    )
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (animateHeroScroll) {
-                                Modifier.nestedScroll(heroStretchState.nestedScrollConnection)
-                            } else {
-                                Modifier
-                            }
-                        )
-                ) {
-                    DetailScrollBody(
-                        item = item,
-                        uiState = uiState,
-                        fanficAuxState = fanficAuxState,
-                        presentationSettings = presentationSettings,
-                        effectiveCover = effectiveCover,
-                        backdropTargetUrl = backdropTargetUrl,
-                        coverImageModel = coverImageModel,
-                        coverCache = coverCache,
-                        dominantAccent = dominantAccent,
-                        vnSpoilerLevel = vnSpoilerLevel,
-                        vnNsfwFilterMode = vnNsfwFilterMode,
-                        hiddenRatingSources = hiddenRatingSources,
-                        episodeLayoutMode = episodeLayoutMode,
-                        episodeLayoutScale = episodeLayoutScale,
-                        editionsSwitcherStyle = editionsSwitcherStyle,
-                        customEditionLabels = customEditionLabels,
-                        visibleSeasons = visibleSeasons,
-                        allCustomizedSeasons = allCustomizedSeasons,
-                        hiddenSeasonsCount = hiddenSeasonsCount,
-                        canCustomizeSeasons = canCustomizeSeasons,
-                        isReadingType = isReadingType,
-                        isLightNovelVolumeMode = isLightNovelVolumeMode,
-                        fallbackSeriesCover = fallbackSeriesCover,
-                        localEpubFiles = localEpubFiles,
-                        localBooksSettings = localBooksSettings,
-                        localEpubByVolumeNumber = localEpubByVolumeNumber,
-                        mergedEpisodeMeta = mergedEpisodeMeta,
-                        seasonMetaMap = seasonMetaMap,
-                        siblingSeasonEntities = siblingSeasonEntities,
-                        crossMediumEditions = crossMediumEditions,
-                        watchProviders = watchProviders,
-                        watchRegionPref = watchRegionPref,
-                        isLoadingWatchProviders = isLoadingWatchProviders,
-                        awards = awards,
-                        isCommentsLoading = isCommentsLoading,
-                        sectionsReady = sectionsReady,
-                        animateHeroScroll = animateHeroScroll,
-                        detailScrollPx = detailScrollPx,
-                        detailStretchPx = detailStretchPx,
-                        lazyListState = lazyListState,
-                        seriesUiState = seriesUiState,
-                        modalState = modalState,
-                        prefManager = prefManager,
-                        viewModel = viewModel,
-                        onSearchInDiscover = onSearchInDiscover,
-                        onOpenAuthorOnTap = openAuthorOnTap,
-                        onLaunchManualEpubPicker = { manualEpubPickerLauncher.launch(arrayOf("application/epub+zip", "*/*")) },
-                        onPushSheet = pushSheet,
-                        onPushPreview = pushPreview,
-                        onPushRelationPreview = pushRelationPreview,
-                        onPushLibraryEntry = pushLibraryEntry,
-                        onResetNavHistory = { navHistory.clear() },
-                        onBack = onBack
-                    )
+                    }
                 }
             }
 
@@ -3680,14 +3781,14 @@ private fun DetailPrimaryModalsHost(
 
     if (modalState.showArtworkPicker) {
         val effectiveGameSteamAppId = item.steamAppId ?: uiState.gameDetailMeta.steamAppId
-        val initialArtCandidates = remember(item.id, losslessCover, item.bannerUrl, uiState.vnDetailMeta, uiState.gameDetailMeta, uiState.bookDetailMeta, effectiveGameSteamAppId) {
+        val initialArtCandidates = remember(item.id, item.coverUrl, item.bannerUrl, uiState.vnDetailMeta, uiState.gameDetailMeta, uiState.bookDetailMeta, effectiveGameSteamAppId) {
             buildList {
-                val effectiveInitCover = losslessCover.takeIf { it.isNotBlank() } ?: item.coverUrl
-                if (effectiveInitCover.isNotBlank()) {
-                    add(com.omnitrack.app.data.artwork.ArtworkCandidate(url = effectiveInitCover, sourceName = "Default", description = "Current Cover", isBanner = false))
+                val originalDefaultCover = item.coverUrl.takeIf { it.isNotBlank() }?.let { LosslessCoverMapper.toLosslessUrl(it) } ?: ""
+                if (originalDefaultCover.isNotBlank()) {
+                    add(com.omnitrack.app.data.artwork.ArtworkCandidate(url = originalDefaultCover, sourceName = "Default", description = "Original Cover", isBanner = false))
                 }
                 item.bannerUrl?.takeIf { it.isNotBlank() }?.let { b ->
-                    add(com.omnitrack.app.data.artwork.ArtworkCandidate(url = b, sourceName = "Default", description = "Current Banner", isBanner = true, isScreenshot = b.contains("t.vndb.org/sf/")))
+                    add(com.omnitrack.app.data.artwork.ArtworkCandidate(url = b, sourceName = "Default", description = "Original Banner", isBanner = true, isScreenshot = b.contains("t.vndb.org/sf/")))
                 }
                 val seedSteamAppId = uiState.vnDetailMeta.steamAppId ?: effectiveGameSteamAppId
                 seedSteamAppId?.let { appId ->
@@ -3760,7 +3861,7 @@ private fun DetailPrimaryModalsHost(
                 }
                 if (newBanner == "NONE") {
                     viewModel.toggleDisableBanner()
-                } else if (newBanner.startsWith("/") || newBanner.startsWith("file:")) {
+                } else if (newBanner.startsWith("/") || newBanner.startsWith("file:") || newBanner.startsWith("content:")) {
                     viewModel.updateCustomBannerPath(newBanner, context)
                 } else {
                     viewModel.updateBanner(newBanner)
@@ -4519,6 +4620,8 @@ private fun hasAuthenticDetailBanner(
     backdropTargetUrl: String?
 ): Boolean {
     val raw = backdropTargetUrl?.trim()?.takeIf { it.isNotBlank() } ?: return false
+    if (item.artworkRole == "COVER_AS_BANNER") return true
+    if (!item.customBannerPath.isNullOrBlank() && item.customBannerPath != "NONE") return true
     val normBanner = LosslessCoverMapper.toLosslessUrl(raw)
     val normEffCover = effectiveCover.trim().takeIf { it.isNotBlank() }?.let { LosslessCoverMapper.toLosslessUrl(it) }
     val normItemCover = item.coverUrl.trim().takeIf { it.isNotBlank() }?.let { LosslessCoverMapper.toLosslessUrl(it) }
