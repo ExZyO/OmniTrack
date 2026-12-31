@@ -68,8 +68,8 @@ class AppUpdateChecker(
             val buildStatus = buildStatusDeferred.await()
 
             val downloadableApi = apiBase?.takeIf { isDownloadableApk(it.apkDownloadUrl) }
-        val downloadableRaw = rawRelease?.takeIf { isDownloadableApk(it.apkDownloadUrl) }
-        val candidate = when {
+            val downloadableRaw = rawRelease?.takeIf { isDownloadableApk(it.apkDownloadUrl) }
+            val candidate = when {
                 downloadableApi != null && downloadableRaw != null &&
                     downloadableApi.apkSha256.isBlank() &&
                     (downloadableRaw.version == downloadableApi.version || downloadableRaw.versionCode == downloadableApi.versionCode) ->
@@ -85,17 +85,18 @@ class AppUpdateChecker(
             )
 
             val hasDownloadableApk = candidate != null && isDownloadableApk(candidate.apkDownloadUrl)
-        val isActivelyBuildingNewer = buildStatus != null &&
+            // Never prompt for a build whose APK is not downloadable yet.
+            val isActivelyBuildingNewer = buildStatus != null &&
                 buildStatus.isBuilding &&
-                (isReleaseNewer && hasDownloadableApk)
+                isReleaseNewer && hasDownloadableApk
 
             when {
                 isActivelyBuildingNewer -> {
                     val runNum = buildStatus!!.runNumber
                     AppLogger.i("UpdateChecker", "GitHub Actions build #$runNum is currently compiling (${buildStatus.status})")
                     AppRelease(
-                        version = "1.0.0-b$runNum",
-                        versionCode = runNum,
+                        version = candidate?.version?.takeIf { it.isNotBlank() } ?: currentVer,
+                        versionCode = candidate?.versionCode?.takeIf { it > 0 } ?: runNum,
                         releaseNotes = buildStatus.commitMsg.ifBlank { candidate?.releaseNotes.orEmpty() },
                         apkDownloadUrl = if (isReleaseNewer) candidate?.apkDownloadUrl.orEmpty() else "",
                         releasePageUrl = candidate?.releasePageUrl?.ifBlank {
@@ -321,35 +322,32 @@ class AppUpdateChecker(
 
     /**
      * Compares remote version with local installed version:
-     * - First checks build numbers if in "1.0.0-bX" format
-     * - Then compares versionCode if provided
-     * - Then parses standard semver major.minor.patch
+     * - Semver major.minor.patch first (1.2.3 > 1.2.2 > old 1.0.0 builds)
+     * - Then -b<run> build number within the same semver (1.2.3-b628 > 1.2.3-b627)
+     * - Then versionCode (covers clean public 1.2.3 vs dev 1.2.3-b627)
      */
-    private fun isNewerVersion(
+    internal fun isNewerVersion(
         remoteVersion: String,
         remoteCode: Long,
         currentVersion: String,
         currentCode: Long
     ): Boolean {
+        val remoteParts = parseSemver(remoteVersion)
+        val localParts = parseSemver(currentVersion)
+        for (i in 0 until maxOf(remoteParts.size, localParts.size)) {
+            val r = remoteParts.getOrElse(i) { 0 }
+            val l = localParts.getOrElse(i) { 0 }
+            if (r != l) return r > l
+        }
+
         val remoteBuild = extractBuildNumber(remoteVersion)
         val localBuild = extractBuildNumber(currentVersion)
-
-        if (remoteBuild > 0 && localBuild > 0) {
+        if (remoteBuild > 0 && localBuild > 0 && remoteBuild != localBuild) {
             return remoteBuild > localBuild
         }
 
         if (remoteCode > 0 && currentCode > 0 && remoteCode != currentCode) {
             return remoteCode > currentCode
-        }
-
-        val remoteParts = parseSemver(remoteVersion)
-        val localParts = parseSemver(currentVersion)
-
-        for (i in 0 until maxOf(remoteParts.size, localParts.size)) {
-            val r = remoteParts.getOrElse(i) { 0 }
-            val l = localParts.getOrElse(i) { 0 }
-            if (r > l) return true
-            if (r < l) return false
         }
 
         return false
