@@ -2,7 +2,10 @@
 
 **Built-in Ebook Reader (Native & Readium mode), Built-in Audiobook Player, Moon+ Reader Pro sync, External Readers / Local EPUB library, Nuvio quick-launch, and Chimanew integration** are **Beta / Experimental** features. Because they rely on third-party apps, local device storage access, and external backup formats that vary across devices and app versions, they **may not work as expected and may be buggy**. **Moon+ Reader Pro sync may be removed in the future, though importing will remain.** Please create a full `.omnibk` backup before enabling them and **use them at your own risk**.
 
-## What's New in OmniTrack v1.2.1
+## What's New in OmniTrack v1.2.2
+
+### Hotfix
+- **Home Customization Crash:** Fixed crash when toggling Popular Fanfiction / customizing Home rows.
 
 ### Search & Discover
 - **More Search Results:** Fixed a bug where one search source could silently fail and return nothing, so manga, novel, and anime searches now show the full results again.
