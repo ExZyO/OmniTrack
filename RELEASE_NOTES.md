@@ -5,7 +5,7 @@
 ## What's New in OmniTrack v1.2.2
 
 ### Hotfix
-- **Home Customization Crash:** Fixed crash when toggling Popular Fanfiction / customizing Home rows.
+- Fixed crash when customizing Home rows.
 
 ### Search & Discover
 - **More Search Results:** Fixed a bug where one search source could silently fail and return nothing, so manga, novel, and anime searches now show the full results again.
