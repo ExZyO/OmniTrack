@@ -32,7 +32,8 @@ android {
         return value.replace("\\", "\\\\").replace("\"", "\\\"")
     }
 
-    val buildVersionCode = project.findProperty("versionCode")?.toString()?.toIntOrNull() ?: 1
+    val buildNumber = providers.gradleProperty("buildNumber").orNull
+val buildVersionCode = project.findProperty("versionCode")?.toString()?.toIntOrNull() ?: 1
     val buildVersionName = project.findProperty("versionName")?.toString() ?: "1.2.0"
     val abiMode = project.findProperty("abiMode")?.toString()?.lowercase() ?: "default"
 
@@ -138,7 +139,7 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
+            versionNameSuffix = buildNumber?.let { "-b" + it } ?: "-debug"
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }

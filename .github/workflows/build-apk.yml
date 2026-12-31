@@ -228,7 +228,7 @@ jobs:
 
       - name: Build Separate Debug APKs (arm64-v8a & armeabi-v7a)
         run: |
-          ./gradlew assembleDebug -PabiMode=split -PversionCode=${{ github.run_number }} -PversionName=${{ steps.release_info.outputs.version_name }} --max-workers=2 --stacktrace
+          ./gradlew assembleDebug -PabiMode=split -PversionCode=${{ github.run_number }} -PversionName=${{ steps.release_info.outputs.version_name }} --max-workers=2 --stacktrace -PbuildNumber=${{ github.run_number }}
           ls -la app/build/outputs/apk/debug/
           cp app/build/outputs/apk/debug/app-arm64-v8a-debug.apk "release-output/OmniTrack-${{ steps.release_info.outputs.tag }}-arm64-v8a-debug.apk"
           cp app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk "release-output/OmniTrack-${{ steps.release_info.outputs.tag }}-armeabi-v7a-debug.apk"
