@@ -18,10 +18,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -78,7 +80,8 @@ data class LibraryGroupCardModel(
     val itemCount: Int,
     val previewCoverUrls: List<String> = emptyList(),
     val updatedAtMs: Long,
-    val previewItems: List<LibraryGroupPreviewItem> = emptyList()
+    val previewItems: List<LibraryGroupPreviewItem> = emptyList(),
+    val isPinned: Boolean = false
 )
 
 @Composable
@@ -88,7 +91,10 @@ private fun GroupPreviewCoverTile(
     mini: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val rawCover = item?.coverUrl?.takeIf { it.isNotBlank() } ?: fallbackUrl?.takeIf { it.isNotBlank() }
+    val primaryCover = item?.coverUrl?.takeIf { it.isNotBlank() } ?: fallbackUrl?.takeIf { it.isNotBlank() }
+    val secondaryFallback = fallbackUrl?.takeIf { it.isNotBlank() && it != primaryCover }
+    var primaryFailed by remember(primaryCover) { mutableStateOf(false) }
+    val rawCover = if (!primaryFailed) primaryCover else secondaryFallback
     val coilModel = remember(rawCover) {
         ArtworkModelResolver.toCoilModel(rawCover, preferGridThumbnail = true)
     }
@@ -107,7 +113,10 @@ private fun GroupPreviewCoverTile(
             model = thumbRequest,
             contentDescription = item?.title,
             contentScale = ContentScale.Crop,
-            onError = { loadFailed = true },
+            onError = {
+                if (!primaryFailed && secondaryFallback != null) primaryFailed = true
+                else loadFailed = true
+            },
             modifier = modifier.fillMaxSize()
         )
     } else if (item != null) {
@@ -149,10 +158,15 @@ fun LibraryGroupGridCard(
     style: LibraryGroupCardStyle,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val items = group.previewItems.take(4)
     val covers = group.previewCoverUrls.take(4)
+    val selectedBorderMod = if (isSelectionMode && isSelected) {
+        Modifier.border(2.dp, AccentGold, RoundedCornerShape(10.dp))
+    } else Modifier
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -161,6 +175,7 @@ fun LibraryGroupGridCard(
                 onLongClick = onLongClick
             )
     ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
         when (style) {
             LibraryGroupCardStyle.STACK_PEEK -> {
                 Column(
@@ -190,6 +205,7 @@ fun LibraryGroupGridCard(
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
                             .background(DarkSurfaceCard)
+                            .then(selectedBorderMod)
                     ) {
                         val leadItem = items.firstOrNull()
                         val leadUrl = covers.firstOrNull()
@@ -229,6 +245,7 @@ fun LibraryGroupGridCard(
                         .aspectRatio(2f / 3f)
                         .clip(RoundedCornerShape(10.dp))
                         .background(DarkSurfaceCard)
+                        .then(selectedBorderMod)
                         .padding(3.dp)
                 ) {
                     Row(
@@ -298,6 +315,7 @@ fun LibraryGroupGridCard(
                         .aspectRatio(2f / 3f)
                         .clip(RoundedCornerShape(10.dp))
                         .background(DarkSurfaceCard)
+                        .then(selectedBorderMod)
                         .padding(3.dp)
                 ) {
                     Column(
@@ -339,6 +357,33 @@ fun LibraryGroupGridCard(
                 }
             }
         }
+        if (group.isPinned) {
+            Box(
+                modifier = Modifier
+                    .align(if (isSelectionMode) Alignment.BottomEnd else Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(AmoledBlack.copy(alpha = 0.84f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PushPin,
+                    contentDescription = "Pinned",
+                    tint = AccentGold,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
+        if (isSelectionMode) {
+            MultiSelectCheckBadge(
+                selected = isSelected,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+            )
+        }
+        }
 
         Spacer(modifier = Modifier.height(6.dp))
         Text(
@@ -363,6 +408,8 @@ fun LibraryGroupListRow(
     style: LibraryGroupCardStyle,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val items = group.previewItems.take(4)
@@ -370,6 +417,10 @@ fun LibraryGroupListRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (isSelectionMode && isSelected) Modifier.background(AccentGold.copy(alpha = 0.10f), RoundedCornerShape(8.dp))
+                else Modifier
+            )
             .drawBehind {
                 drawLine(
                     color = Color.White.copy(alpha = 0.08f),
@@ -453,14 +504,28 @@ fun LibraryGroupListRow(
         }
 
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = group.name,
-                color = TextPrimary,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (group.isPinned) {
+                    Icon(
+                        imageVector = Icons.Default.PushPin,
+                        contentDescription = "Pinned",
+                        tint = AccentGold,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+                Text(
+                    text = group.name,
+                    color = TextPrimary,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -479,12 +544,16 @@ fun LibraryGroupListRow(
             }
         }
 
-        Icon(
-            imageVector = Icons.Default.ChevronRight,
-            contentDescription = null,
-            tint = TextMuted,
-            modifier = Modifier.size(20.dp)
-        )
+        if (isSelectionMode) {
+            MultiSelectCheckBadge(selected = isSelected)
+        } else {
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = TextMuted,
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 package com.omnitrack.app.ui.screens.home.views
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -133,6 +134,7 @@ private fun ChimanewFilterTabContent(
     onSetFilterTrackers: (Set<String>) -> Unit,
     onSetCategoryFilterSets: (Set<Long>, Set<Long>) -> Unit,
     onToggleGroupsOnly: (Boolean) -> Unit,
+    onToggleHideGroups: (Boolean) -> Unit,
     onToggleLocalEpubsOnly: (Boolean) -> Unit,
     onOpenManageCategories: () -> Unit
 ) {
@@ -147,17 +149,21 @@ private fun ChimanewFilterTabContent(
         HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.6.dp)
     }
 
-    // TAB 0: FILTER (Tri-state Quick Filters + Groups Only + Status + Categories + Media Types + Trackers)
+    // TAB 0: FILTER (Tri-state Quick Filters + Groups Only + Hide Groups + Status + Categories + Media Types + Trackers)
     LibSwitchRow(
         title = "Show Groups Only",
-        subtitle = "Show only your Library groups and hide loose entries",
         checked = settings.filterGroupsOnly,
         onCheckedChange = onToggleGroupsOnly
     )
 
     LibSwitchRow(
+        title = "Hide Groups",
+        checked = settings.filterHideGroups,
+        onCheckedChange = onToggleHideGroups
+    )
+
+    LibSwitchRow(
         title = "Local EPUBs Only",
-        subtitle = "Show only entries linked to local EPUB files",
         checked = settings.filterLocalEpubsOnly,
         onCheckedChange = onToggleLocalEpubsOnly
     )
@@ -367,6 +373,7 @@ fun ChimanewLibrarySheet(
     onToggleOverlay: (String, Boolean) -> Unit,
     onSelectGroupMode: (LibraryGroupMode) -> Unit,
     onToggleGroupsOnly: (Boolean) -> Unit = {},
+    onToggleHideGroups: (Boolean) -> Unit = {},
     onToggleLocalEpubsOnly: (Boolean) -> Unit = {},
     onSelectGroupCardStyle: (com.omnitrack.app.data.preferences.LibraryGroupCardStyle) -> Unit = {},
     onToggleShowGroupMediumLabels: (Boolean) -> Unit = {},
@@ -379,6 +386,8 @@ fun ChimanewLibrarySheet(
     promptGroupInQueue: Boolean = true,
     onTogglePromptGroupInQueue: (Boolean) -> Unit = {},
     onOpenManageCategories: () -> Unit,
+    onOpenPosterCardStyle: (() -> Unit)? = null,
+    tabScrollStates: List<ScrollState>? = null,
     onResetFilters: () -> Unit,
     activeTab: Int = 0,
     onTabChange: (Int) -> Unit = {},
@@ -393,7 +402,7 @@ fun ChimanewLibrarySheet(
     onUpdateGroupGlobalDefaults: ((GroupViewSettings) -> GroupViewSettings) -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    val tabScrollStates = remember { List(4) { ScrollState(0) } }
+    val resolvedScrollStates = tabScrollStates?.takeIf { it.size >= 4 } ?: remember { List(4) { ScrollState(0) } }
     val safeTab = activeTab.coerceIn(0, 3)
 
     BackHandler(enabled = true) { onDismiss() }
@@ -509,7 +518,7 @@ fun ChimanewLibrarySheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .verticalScroll(tabScrollStates[safeTab])
+                    .verticalScroll(resolvedScrollStates[safeTab])
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -534,6 +543,7 @@ fun ChimanewLibrarySheet(
                             onSetFilterTrackers = onSetFilterTrackers,
                             onSetCategoryFilterSets = onSetCategoryFilterSets,
                             onToggleGroupsOnly = onToggleGroupsOnly,
+                            onToggleHideGroups = onToggleHideGroups,
                             onToggleLocalEpubsOnly = onToggleLocalEpubsOnly,
                             onOpenManageCategories = onOpenManageCategories
                         )
@@ -630,109 +640,145 @@ fun ChimanewLibrarySheet(
                             }
                         }
 
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.6.dp)
+                        if (settings.displayMode != LibraryDisplayMode.LIST) {
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.6.dp)
 
-                        // Portrait Grid Size Slider (Auto = 0 or 2..6 columns)
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Items per row (Portrait)", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    text = if (settings.portraitColumns == 0) "Auto" else "${settings.portraitColumns} per row",
-                                    color = AccentGold,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
+                            // Portrait Grid Size Slider (Auto = 0 or 2..6 columns) — buffered draft prevents drag lag/drop
+                            var draftPortraitPos by remember(settings.portraitColumns) {
+                                mutableFloatStateOf(if (settings.portraitColumns == 0) 0f else (settings.portraitColumns - 1).toFloat())
+                            }
+                            val previewPortraitCols = draftPortraitPos.roundToInt().coerceIn(0, 5).let { if (it == 0) 0 else it + 1 }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Items per row (Portrait)", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = if (previewPortraitCols == 0) "Auto" else "$previewPortraitCols per row",
+                                        color = AccentGold,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Slider(
+                                    value = draftPortraitPos,
+                                    onValueChange = { draftPortraitPos = it },
+                                    onValueChangeFinished = {
+                                        val step = draftPortraitPos.roundToInt().coerceIn(0, 5)
+                                        val cols = if (step == 0) 0 else step + 1
+                                        onSetPortraitColumns(cols)
+                                    },
+                                    valueRange = 0f..5f,
+                                    steps = 4,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = AccentGold,
+                                        activeTrackColor = AccentGold,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+                                    )
                                 )
                             }
-                            val sliderPos = if (settings.portraitColumns == 0) 0f else (settings.portraitColumns - 1).toFloat()
-                            Slider(
-                                value = sliderPos,
-                                onValueChange = { raw ->
-                                    val step = raw.roundToInt().coerceIn(0, 5)
-                                    val cols = if (step == 0) 0 else step + 1
-                                    onSetPortraitColumns(cols)
-                                },
-                                valueRange = 0f..5f,
-                                steps = 4,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = AccentGold,
-                                    activeTrackColor = AccentGold,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+
+                            var draftLandscapeCols by remember(settings.landscapeColumns) {
+                                mutableFloatStateOf(settings.landscapeColumns.toFloat())
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Items per row (Landscape / Tablet)", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = "${draftLandscapeCols.roundToInt().coerceIn(4, 8)} per row",
+                                        color = AccentGold,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Slider(
+                                    value = draftLandscapeCols,
+                                    onValueChange = { draftLandscapeCols = it },
+                                    onValueChangeFinished = {
+                                        onSetLandscapeColumns(draftLandscapeCols.roundToInt().coerceIn(4, 8))
+                                    },
+                                    valueRange = 4f..8f,
+                                    steps = 3,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = AccentGold,
+                                        activeTrackColor = AccentGold,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+                                    )
                                 )
-                            )
+                            }
                         }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (onOpenPosterCardStyle != null) {
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.6.dp)
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenPosterCardStyle() }
+                                    .padding(vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Items per row (Landscape / Tablet)", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = "${settings.landscapeColumns} per row",
+                                    text = "Poster Card Style",
                                     color = AccentGold,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = null,
+                                    tint = AccentGold,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                            Slider(
-                                value = settings.landscapeColumns.toFloat(),
-                                onValueChange = { onSetLandscapeColumns(it.roundToInt().coerceIn(4, 8)) },
-                                valueRange = 4f..8f,
-                                steps = 3,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = AccentGold,
-                                    activeTrackColor = AccentGold,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.16f)
-                                )
-                            )
                         }
 
                         HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.6.dp)
 
                         SheetSectionLabel("OVERLAY BADGES")
-                        LibSwitchRow("Progress Badge", "Show episode or chapter progress pill on library posters", settings.showProgressBadge) {
+                        LibSwitchRow("Progress Badge", checked = settings.showProgressBadge) {
                             onToggleOverlay("PROGRESS", it)
                         }
-                        LibSwitchRow("Remaining Count Badge", "Show +N left count badge on library covers", settings.showRemainingBadge) {
+                        LibSwitchRow("Remaining Count Badge", checked = settings.showRemainingBadge) {
                             onToggleOverlay("REMAINING", it)
                         }
-                        LibSwitchRow("Media Type Tag", "Show ANIME / MANGA / SHOW / BOOK tag", settings.showTypeBadge) {
+                        LibSwitchRow("Media Type Tag", checked = settings.showTypeBadge) {
                             onToggleOverlay("TYPE", it)
                         }
-                        LibSwitchRow("Score Badge", "Show your rating or community score on cards", settings.showScoreBadge) {
+                        LibSwitchRow("Score Badge", checked = settings.showScoreBadge) {
                             onToggleOverlay("SCORE", it)
                         }
                         LibSwitchRow(
                             "Hide My Rating",
-                            "Hide your personal rating badge on posters everywhere",
-                            hideUserPosterRatings,
-                            onToggleHideUserPosterRatings
+                            checked = hideUserPosterRatings,
+                            onCheckedChange = onToggleHideUserPosterRatings
                         )
                         LibSwitchRow(
                             "Hide Tracker Ratings",
-                            "Hide community and tracker scores on posters everywhere",
-                            hideUnratedPosterRatings,
-                            onToggleHideUnratedPosterRatings
+                            checked = hideUnratedPosterRatings,
+                            onCheckedChange = onToggleHideUnratedPosterRatings
                         )
-                        LibSwitchRow("Quick +1 Button", "Show quick progress button on library cards", settings.showQuickContinue) {
+                        LibSwitchRow("Quick +1 Button", checked = settings.showQuickContinue) {
                             onToggleOverlay("CONTINUE", it)
                         }
 
                         HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.6.dp)
 
                         SheetSectionLabel("TABS & CATEGORIES")
-                        LibSwitchRow("Show Category Tabs", "Display top swipeable group tabs", settings.showCategoryTabs) {
+                        LibSwitchRow("Show Category Tabs", checked = settings.showCategoryTabs) {
                             onToggleOverlay("TABS", it)
                         }
-                        LibSwitchRow("Show Item Counts on Tabs", "Display count next to each tab label", settings.showTabItemCounts) {
+                        LibSwitchRow("Show Item Counts on Tabs", checked = settings.showTabItemCounts) {
                             onToggleOverlay("COUNTS", it)
                         }
-                        LibSwitchRow("Show Hidden Categories", "Include eye-disabled custom categories as tabs", settings.showHiddenCategories) {
+                        LibSwitchRow("Show Hidden Categories", checked = settings.showHiddenCategories) {
                             onToggleOverlay("HIDDEN", it)
                         }
                         Row(
@@ -745,22 +791,13 @@ fun ChimanewLibrarySheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "Hide / Reorder Media Tabs",
-                                    color = AccentGold,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Show, hide, or reorder Library categories & custom folders",
-                                    color = TextSecondary,
-                                    fontSize = 11.5.sp
-                                )
-                            }
+                            Text(
+                                text = "Hide / Reorder Media Tabs",
+                                color = AccentGold,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                                 contentDescription = null,
@@ -794,22 +831,13 @@ fun ChimanewLibrarySheet(
                                                 shape = CircleShape
                                             )
                                     )
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Text(
-                                            text = mode.displayName,
-                                            color = if (selected) AccentGold else TextPrimary,
-                                            fontSize = 14.5.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = mode.subtitle,
-                                            color = TextSecondary,
-                                            fontSize = 11.5.sp
-                                        )
-                                    }
+                                    Text(
+                                        text = mode.displayName,
+                                        color = if (selected) AccentGold else TextPrimary,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
                                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.6.dp)
                             }
@@ -842,16 +870,20 @@ fun ChimanewLibrarySheet(
                         }
 
                         if (defMode != LibraryDisplayMode.LIST) {
+                            var draftGroupPortrait by remember(groupGlobalDefaults.portraitColumns) {
+                                mutableFloatStateOf(groupGlobalDefaults.portraitColumns.toFloat())
+                            }
                             Text(
-                                text = "Portrait Columns: ${groupGlobalDefaults.portraitColumns}",
+                                text = "Portrait Columns: ${draftGroupPortrait.roundToInt().coerceIn(2, 6)}",
                                 color = TextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             )
                             Slider(
-                                value = groupGlobalDefaults.portraitColumns.toFloat(),
-                                onValueChange = { raw ->
-                                    val col = kotlin.math.round(raw).toInt().coerceIn(2, 6)
+                                value = draftGroupPortrait,
+                                onValueChange = { draftGroupPortrait = it },
+                                onValueChangeFinished = {
+                                    val col = draftGroupPortrait.roundToInt().coerceIn(2, 6)
                                     onUpdateGroupGlobalDefaults { it.copy(portraitColumns = col) }
                                 },
                                 valueRange = 2f..6f,
@@ -862,16 +894,20 @@ fun ChimanewLibrarySheet(
                                     inactiveTrackColor = Color.White.copy(alpha = 0.16f)
                                 )
                             )
+                            var draftGroupLandscape by remember(groupGlobalDefaults.landscapeColumns) {
+                                mutableFloatStateOf(groupGlobalDefaults.landscapeColumns.toFloat())
+                            }
                             Text(
-                                text = "Landscape Columns: ${groupGlobalDefaults.landscapeColumns}",
+                                text = "Landscape Columns: ${draftGroupLandscape.roundToInt().coerceIn(4, 8)}",
                                 color = TextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             )
                             Slider(
-                                value = groupGlobalDefaults.landscapeColumns.toFloat(),
-                                onValueChange = { raw ->
-                                    val col = kotlin.math.round(raw).toInt().coerceIn(4, 8)
+                                value = draftGroupLandscape,
+                                onValueChange = { draftGroupLandscape = it },
+                                onValueChangeFinished = {
+                                    val col = draftGroupLandscape.roundToInt().coerceIn(4, 8)
                                     onUpdateGroupGlobalDefaults { it.copy(landscapeColumns = col) }
                                 },
                                 valueRange = 4f..8f,
@@ -914,7 +950,6 @@ fun ChimanewLibrarySheet(
 
                         LibSwitchRow(
                             title = "Media Type Tag Inside Groups",
-                            subtitle = "Show Anime, Manga, Novel, VN, Book, or Fanfic badges",
                             checked = groupGlobalDefaults.showTypeBadge,
                             onCheckedChange = { enabled ->
                                 onUpdateGroupGlobalDefaults { it.copy(showTypeBadge = enabled) }
@@ -923,7 +958,6 @@ fun ChimanewLibrarySheet(
                         )
                         LibSwitchRow(
                             title = "Score Badge Inside Groups",
-                            subtitle = "Show your score or community score on group entries",
                             checked = groupGlobalDefaults.showScoreBadge,
                             onCheckedChange = { enabled ->
                                 onUpdateGroupGlobalDefaults { it.copy(showScoreBadge = enabled) }
@@ -931,7 +965,6 @@ fun ChimanewLibrarySheet(
                         )
                         LibSwitchRow(
                             title = "Remaining Count Badge Inside Groups",
-                            subtitle = "Show remaining count badge on group entries",
                             checked = groupGlobalDefaults.showRemainingBadge,
                             onCheckedChange = { enabled ->
                                 onUpdateGroupGlobalDefaults { it.copy(showRemainingBadge = enabled) }
@@ -939,7 +972,6 @@ fun ChimanewLibrarySheet(
                         )
                         LibSwitchRow(
                             title = "Quick +1 Button Inside Groups",
-                            subtitle = "Show quick progress button on group cards",
                             checked = groupGlobalDefaults.showQuickContinue,
                             onCheckedChange = { enabled ->
                                 onUpdateGroupGlobalDefaults { it.copy(showQuickContinue = enabled) }
@@ -950,25 +982,21 @@ fun ChimanewLibrarySheet(
                         SheetSectionLabel("ADD TO LIBRARY POPUPS")
                         LibSwitchRow(
                             title = "Ask for Categories on Add",
-                            subtitle = "Prompt to assign categories when adding an entry",
                             checked = promptCategoriesOnAdd,
                             onCheckedChange = onTogglePromptCategoriesOnAdd
                         )
                         LibSwitchRow(
                             title = "Ask for Group on Add",
-                            subtitle = "Prompt to place newly added entries into a group",
                             checked = promptGroupOnAdd,
                             onCheckedChange = onTogglePromptGroupOnAdd
                         )
                         LibSwitchRow(
                             title = "Ask for Categories in Queue",
-                            subtitle = "Prompt for categories when swiping Plan to Watch in Discovery Queue",
                             checked = promptCategoriesInQueue,
                             onCheckedChange = onTogglePromptCategoriesInQueue
                         )
                         LibSwitchRow(
                             title = "Ask for Group in Queue",
-                            subtitle = "Prompt for groups when swiping Plan to Watch in Discovery Queue",
                             checked = promptGroupInQueue,
                             onCheckedChange = onTogglePromptGroupInQueue
                         )
@@ -977,34 +1005,10 @@ fun ChimanewLibrarySheet(
                         SheetSectionLabel("MULTI-SEASON GROUPING")
                         LibSwitchRow(
                             title = "Group Anime Seasons into 1 Card",
-                            subtitle = "Collapse multi-season sequels & linked entries into a single root card in Library",
+                            subtitle = "Collapse multi-season sequels & linked entries into a single root card",
                             checked = settings.groupAnimeSeasonsInLibrary,
                             onCheckedChange = { onToggleOverlay("GROUP_ANIME_SEASONS", it) }
                         )
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onOpenManageCategories()
-                                }
-                                .padding(vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Manage & Reorder Categories",
-                                color = AccentGold,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                contentDescription = null,
-                                tint = AccentGold,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
                     }
                 }
             }
@@ -1094,7 +1098,7 @@ private fun TriStateChip(
 @Composable
 private fun LibSwitchRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
@@ -1108,7 +1112,9 @@ private fun LibSwitchRow(
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(text = title, color = TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-            Text(text = subtitle, color = TextSecondary, fontSize = 11.5.sp)
+            if (!subtitle.isNullOrBlank()) {
+                Text(text = subtitle, color = TextSecondary, fontSize = 11.5.sp)
+            }
         }
         Switch(
             checked = checked,
@@ -1136,13 +1142,36 @@ private fun CategorySubFiltersBlock(
         when (activeCat) {
             MediaType.MANGA -> {
                 SheetSectionLabel("MANGA SUBTYPE")
+                val mangaAllKeys = listOf("MANGA", "MANHWA", "MANHUA")
+                val activeMangaSet = remember(subFilters.mangaSubtype) {
+                    if (subFilters.mangaSubtype == "ALL") emptySet()
+                    else subFilters.mangaSubtype.split(",")
+                        .map { it.trim().uppercase() }
+                        .filter { it.isNotEmpty() && it != "ALL" }
+                        .toSet()
+                }
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf("ALL" to "All", "MANGA" to "Manga", "MANHWA" to "Manhwa", "MANHUA" to "Manhua").forEach { (k, lbl) ->
-                        LibChoiceChip(label = lbl, selected = subFilters.mangaSubtype == k, onClick = { subFilters.onMangaSubtype(k) })
+                        val isSelected = if (k == "ALL") activeMangaSet.isEmpty() else k in activeMangaSet
+                        LibChoiceChip(
+                            label = lbl,
+                            selected = isSelected,
+                            onClick = {
+                                if (k == "ALL") {
+                                    subFilters.onMangaSubtype("ALL")
+                                } else {
+                                    val next = if (k in activeMangaSet) activeMangaSet - k else activeMangaSet + k
+                                    subFilters.onMangaSubtype(
+                                        if (next.isEmpty() || next.containsAll(mangaAllKeys)) "ALL"
+                                        else next.sorted().joinToString(",")
+                                    )
+                                }
+                            }
+                        )
                     }
                 }
             }

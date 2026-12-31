@@ -1,5 +1,8 @@
 package com.omnitrack.app.ui.screens.home.views
 
+import com.omnitrack.app.ui.components.safeSheetInsets
+import androidx.compose.runtime.mutableFloatStateOf
+
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -91,6 +94,8 @@ fun GroupOptionsSheet(
     val scrollStates = remember { List(3) { ScrollState(0) } }
 
     ModalBottomSheet(
+
+        modifier = Modifier.safeSheetInsets(),
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = AmoledBlack,
@@ -373,16 +378,20 @@ fun GroupOptionsSheet(
                         if (effectiveMode != LibraryDisplayMode.LIST) {
                             HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.6.dp)
                             GroupSheetLabel("ITEMS PER ROW")
+                            var draftPortrait by remember(settings.portraitColumns) {
+                                mutableFloatStateOf(settings.portraitColumns.toFloat())
+                            }
                             Text(
-                                text = "Portrait Columns: ${settings.portraitColumns}",
+                                text = "Portrait Columns: ${draftPortrait.roundToInt().coerceIn(2, 6)}",
                                 color = TextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             )
                             Slider(
-                                value = settings.portraitColumns.toFloat(),
-                                onValueChange = { raw ->
-                                    val col = raw.roundToInt().coerceIn(2, 6)
+                                value = draftPortrait,
+                                onValueChange = { draftPortrait = it },
+                                onValueChangeFinished = {
+                                    val col = draftPortrait.roundToInt().coerceIn(2, 6)
                                     onUpdateSettings { it.copy(portraitColumns = col) }
                                 },
                                 valueRange = 2f..6f,
@@ -393,16 +402,20 @@ fun GroupOptionsSheet(
                                     inactiveTrackColor = Color.White.copy(alpha = 0.16f)
                                 )
                             )
+                            var draftLandscape by remember(settings.landscapeColumns) {
+                                mutableFloatStateOf(settings.landscapeColumns.toFloat())
+                            }
                             Text(
-                                text = "Landscape Columns: ${settings.landscapeColumns}",
+                                text = "Landscape Columns: ${draftLandscape.roundToInt().coerceIn(4, 8)}",
                                 color = TextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             )
                             Slider(
-                                value = settings.landscapeColumns.toFloat(),
-                                onValueChange = { raw ->
-                                    val col = raw.roundToInt().coerceIn(4, 8)
+                                value = draftLandscape,
+                                onValueChange = { draftLandscape = it },
+                                onValueChangeFinished = {
+                                    val col = draftLandscape.roundToInt().coerceIn(4, 8)
                                     onUpdateSettings { it.copy(landscapeColumns = col) }
                                 },
                                 valueRange = 4f..8f,
@@ -419,22 +432,18 @@ fun GroupOptionsSheet(
                         GroupSheetLabel("OVERLAY BADGES")
                         GroupSwitchRow(
                             title = "Media Type Tag",
-                            subtitle = "Show Anime, Manga, Novel, VN, Book, or Fanfic badge",
                             checked = settings.showTypeBadge
                         ) { enabled -> onUpdateSettings { it.copy(showTypeBadge = enabled) } }
                         GroupSwitchRow(
                             title = "Score Badge",
-                            subtitle = "Show your rating or community score",
                             checked = settings.showScoreBadge
                         ) { enabled -> onUpdateSettings { it.copy(showScoreBadge = enabled) } }
                         GroupSwitchRow(
                             title = "Remaining Count Badge",
-                            subtitle = "Show +N left count badge on covers",
                             checked = settings.showRemainingBadge
                         ) { enabled -> onUpdateSettings { it.copy(showRemainingBadge = enabled) } }
                         GroupSwitchRow(
                             title = "Quick +1 Button",
-                            subtitle = "Show quick progress button on group entries",
                             checked = settings.showQuickContinue
                         ) { enabled -> onUpdateSettings { it.copy(showQuickContinue = enabled) } }
 
@@ -444,21 +453,21 @@ fun GroupOptionsSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = onResetToDefault,
-                                enabled = hasCustomOverride,
-                                border = androidx.compose.foundation.BorderStroke(
-                                    1.dp,
-                                    if (hasCustomOverride) GlassBorder else Color.White.copy(alpha = 0.08f)
-                                ),
-                                shape = RoundedCornerShape(10.dp),
+                            Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (hasCustomOverride) Color.White.copy(alpha = 0.08f)
+                                        else Color.White.copy(alpha = 0.03f)
+                                    )
+                                    .clickable(enabled = hasCustomOverride, onClick = onResetToDefault),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "Reset to Default",
-                                    color = if (hasCustomOverride) TextPrimary else TextMuted,
+                                    color = if (hasCustomOverride) Color(0xFFF87171) else TextMuted,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -531,25 +540,19 @@ private fun GroupTriStateChip(
     val bg = when (state) {
         TriStateFilter.OFF -> Color.White.copy(alpha = 0.04f)
         TriStateFilter.INCLUDE -> AccentGold.copy(alpha = 0.16f)
-        TriStateFilter.EXCLUDE -> Color(0xFFEF4444).copy(alpha = 0.16f)
+        TriStateFilter.EXCLUDE -> Color(0xFFF87171).copy(alpha = 0.16f)
     }
     val fg = when (state) {
-        TriStateFilter.OFF -> TextPrimary
+        TriStateFilter.OFF -> TextSecondary
         TriStateFilter.INCLUDE -> AccentGold
-        TriStateFilter.EXCLUDE -> Color(0xFFFCA5A5)
-    }
-    val border = when (state) {
-        TriStateFilter.OFF -> GlassBorder
-        TriStateFilter.INCLUDE -> AccentGold.copy(alpha = 0.55f)
-        TriStateFilter.EXCLUDE -> Color(0xFFEF4444).copy(alpha = 0.55f)
+        TriStateFilter.EXCLUDE -> Color(0xFFF87171)
     }
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
             .background(bg)
-            .border(0.8.dp, border, RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 11.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
@@ -560,7 +563,7 @@ private fun GroupTriStateChip(
         }
         Text(
             text = label,
-            fontSize = 12.5.sp,
+            fontSize = 12.sp,
             fontWeight = if (state != TriStateFilter.OFF) FontWeight.Bold else FontWeight.Medium,
             color = fg
         )
@@ -570,7 +573,7 @@ private fun GroupTriStateChip(
 @Composable
 private fun GroupSwitchRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
@@ -589,7 +592,9 @@ private fun GroupSwitchRow(
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(title, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = TextSecondary, fontSize = 11.5.sp)
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, color = TextSecondary, fontSize = 11.5.sp)
+            }
         }
         Switch(
             checked = checked,

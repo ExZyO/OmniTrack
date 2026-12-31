@@ -9,12 +9,9 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,21 +22,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.OpenInBrowser
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,9 +37,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -73,15 +57,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,13 +68,11 @@ import com.omnitrack.app.data.sync.BookCsvImporter
 import com.omnitrack.app.data.sync.BookImportSummary
 import com.omnitrack.app.data.sync.PkceUtil
 import com.omnitrack.app.data.sync.TrackerAccountVerifier
-import com.omnitrack.app.data.sync.TrackerImportResult
 import com.omnitrack.app.data.sync.TrackerTokens
 import com.omnitrack.app.data.sync.VerificationState
 import com.omnitrack.app.ui.theme.AccentGold
 import com.omnitrack.app.ui.theme.AmoledBlack
 import com.omnitrack.app.ui.theme.DarkSurface
-import com.omnitrack.app.ui.theme.DarkSurfaceCard
 import com.omnitrack.app.ui.theme.DarkSurfaceElevated
 import com.omnitrack.app.ui.theme.GlassBorder
 import com.omnitrack.app.ui.theme.TextPrimary
@@ -108,7 +83,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class TrackerServiceId(
+internal enum class TrackerServiceId(
     val code: String,
     val title: String,
     val subtitle: String,
@@ -148,10 +123,17 @@ fun TrackerAccountsSheet(
     val customMdblistClientId by app.preferenceManager.customMdblistClientId.collectAsState(initial = "")
 
     var selectedService by remember { mutableStateOf<TrackerServiceId?>(null) }
-    var isSyncingAll by remember { mutableStateOf(false) }
-    var syncStatusNote by remember { mutableStateOf<String?>(null) }
+    val activeGlobalTasks by com.omnitrack.app.data.sync.GlobalSyncStatusManager.activeTasks.collectAsState()
+    val lastGlobalResults by com.omnitrack.app.data.sync.GlobalSyncStatusManager.lastResults.collectAsState()
+    val isSyncingAll = activeGlobalTasks.any { it.id == "tracker_sync_all" }
+    val syncAllActiveTask = activeGlobalTasks.firstOrNull { it.id == "tracker_sync_all" }
+    val syncStatusNote = syncAllActiveTask?.detail
+        ?: syncAllActiveTask?.label
+        ?: lastGlobalResults["tracker_sync_all"]?.message
     var showApiKeyConfigSheet by remember { mutableStateOf(false) }
     var showBackupRestoreSheet by remember { mutableStateOf(false) }
+    var pendingDisconnectService by remember { mutableStateOf<TrackerServiceId?>(null) }
+    var pendingDisconnectQueuedCount by remember { mutableStateOf(0) }
 
     // SIMKL PIN Code State
     var showSimklPinDialog by remember { mutableStateOf(false) }
@@ -172,6 +154,8 @@ fun TrackerAccountsSheet(
     var verifiedNames by remember { mutableStateOf<Map<TrackerServiceId, VerificationState>>(emptyMap()) }
 
     fun refreshVerification(service: TrackerServiceId, tokenSnapshot: TrackerTokens) {
+        if (verifiedNames[service] is VerificationState.Checking) return
+        verifiedNames = verifiedNames + (service to VerificationState.Checking)
         scope.launch {
             val state = TrackerAccountVerifier.verifyWithAutoRefresh(
                 serviceKey = service.name,
@@ -190,7 +174,7 @@ fun TrackerAccountsSheet(
                     existing is VerificationState.Verified &&
                     existing.username.contains("Read-only", ignoreCase = true) &&
                     !tokens.tmdbSessionId.isNullOrBlank()
-                if (existing !is VerificationState.Verified || needsTmdbReverify) {
+                if ((existing == null || existing is VerificationState.Idle) || needsTmdbReverify) {
                     refreshVerification(svc, tokens)
                 }
             } else {
@@ -199,76 +183,93 @@ fun TrackerAccountsSheet(
         }
     }
 
-    // Local Importers (CSV + XML)
-    var isImportingLocal by remember { mutableStateOf(false) }
+    // Local Importers (CSV + XML) — run in app-scoped background so closing the sheet never cancels them
+    val isImportingGoodreads = activeGlobalTasks.any { it.id == "local_import_goodreads_csv" }
+    val isImportingLetterboxd = activeGlobalTasks.any { it.id == "local_import_letterboxd_csv" }
+    val isImportingMalXml = activeGlobalTasks.any { it.id == "local_import_mal_xml" }
 
     val goodreadsCsvPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null && !isImportingLocal) {
-            scope.launch {
-                isImportingLocal = true
-                val summary = withContext(Dispatchers.IO) {
-                    try {
-                        val text = context.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }.orEmpty()
-                        BookCsvImporter.importCsv(text, app.repository)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        BookImportSummary(0, 0, e.message ?: "CSV read failed")
-                    }
+        if (uri != null) {
+            val appCtx = context.applicationContext
+            com.omnitrack.app.data.sync.GlobalSyncStatusManager.launchTask(
+                id = "local_import_goodreads_csv",
+                label = "Importing Books CSV",
+                toastContext = appCtx
+            ) {
+                val summary = try {
+                    val text = appCtx.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }.orEmpty()
+                    BookCsvImporter.importCsv(text, app.repository)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    BookImportSummary(0, 0, e.message ?: "CSV read failed")
                 }
-                isImportingLocal = false
-                val msg = summary.error ?: "Books CSV: ${summary.imported} added, ${summary.updated} updated"
-                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                com.omnitrack.app.data.sync.GlobalSyncResult(
+                    taskId = "local_import_goodreads_csv",
+                    message = summary.error ?: "Books CSV: ${summary.imported} added, ${summary.updated} updated",
+                    isError = summary.error != null
+                )
             }
         }
     }
 
     val letterboxdCsvPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null && !isImportingLocal) {
-            scope.launch {
-                isImportingLocal = true
-                val summary = withContext(Dispatchers.IO) {
-                    try {
-                        val text = context.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }.orEmpty()
-                        BookCsvImporter.importLetterboxdCsv(text, app.repository)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        BookImportSummary(0, 0, e.message ?: "Letterboxd CSV failed")
-                    }
+        if (uri != null) {
+            val appCtx = context.applicationContext
+            com.omnitrack.app.data.sync.GlobalSyncStatusManager.launchTask(
+                id = "local_import_letterboxd_csv",
+                label = "Importing Letterboxd CSV",
+                toastContext = appCtx
+            ) {
+                val summary = try {
+                    val text = appCtx.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }.orEmpty()
+                    BookCsvImporter.importLetterboxdCsv(text, app.repository)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    BookImportSummary(0, 0, e.message ?: "Letterboxd CSV failed")
                 }
-                isImportingLocal = false
-                val msg = summary.error ?: "Letterboxd: ${summary.imported} added, ${summary.updated} updated"
-                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                com.omnitrack.app.data.sync.GlobalSyncResult(
+                    taskId = "local_import_letterboxd_csv",
+                    message = summary.error ?: "Letterboxd: ${summary.imported} added, ${summary.updated} updated",
+                    isError = summary.error != null
+                )
             }
         }
     }
 
     val malXmlPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null && !isImportingLocal) {
-            scope.launch {
-                isImportingLocal = true
-                val summary = withContext(Dispatchers.IO) {
-                    try {
-                        val text = context.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }.orEmpty()
-                        BookCsvImporter.importMalXml(text, app.repository)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        BookImportSummary(0, 0, e.message ?: "MAL XML read failed")
-                    }
+        if (uri != null) {
+            val appCtx = context.applicationContext
+            com.omnitrack.app.data.sync.GlobalSyncStatusManager.launchTask(
+                id = "local_import_mal_xml",
+                label = "Importing MAL XML",
+                toastContext = appCtx
+            ) {
+                val summary = try {
+                    val text = appCtx.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }.orEmpty()
+                    BookCsvImporter.importMalXml(text, app.repository)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    BookImportSummary(0, 0, e.message ?: "MAL XML read failed")
                 }
-                isImportingLocal = false
-                val msg = summary.error ?: "MAL XML: ${summary.imported} added, ${summary.updated} updated"
-                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                com.omnitrack.app.data.sync.GlobalSyncResult(
+                    taskId = "local_import_mal_xml",
+                    message = summary.error ?: "MAL XML: ${summary.imported} added, ${summary.updated} updated",
+                    isError = summary.error != null
+                )
             }
         }
     }
 
     ModalBottomSheet(
+
+        modifier = Modifier.safeSheetInsets(),
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = DarkSurface,
+        containerColor = AmoledBlack,
+        contentColor = TextPrimary,
         dragHandle = null,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false)
     ) {
@@ -333,7 +334,7 @@ fun TrackerAccountsSheet(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(DarkSurfaceElevated)
+                                .background(DarkSurface)
                                 .border(1.dp, GlassBorder, RoundedCornerShape(10.dp))
                         ) {
                             Icon(
@@ -346,32 +347,28 @@ fun TrackerAccountsSheet(
 
                         Button(
                             onClick = {
-                                if (!isSyncingAll) {
-                                    isSyncingAll = true
-                                    syncStatusNote = "Syncing connected accounts..."
-                                    scope.launch {
-                                        try {
-                                            val drain = syncEngine.drainQueueDetailed()
-                                            val count = syncEngine.pullRemoteLibraries { status ->
-                                                syncStatusNote = status
-                                            }
-                                            val summaryText = buildString {
-                                                append("Sync complete")
-                                                if (drain.pushed > 0) append(" · pushed ${drain.pushed}")
-                                                if (drain.failed > 0) append(" · ${drain.failed} push failed")
-                                                append(" · $count pulled/updated")
-                                            }
-                                            syncStatusNote = summaryText
-                                            Toast.makeText(context, summaryText, Toast.LENGTH_LONG).show()
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Exception) {
-                                            syncStatusNote = "Sync error: ${e.message}"
-                                            Toast.makeText(context, "Sync error: ${e.message}", Toast.LENGTH_SHORT).show()
-                                        } finally {
-                                            isSyncingAll = false
-                                        }
+                                val appCtx = context.applicationContext
+                                com.omnitrack.app.data.sync.GlobalSyncStatusManager.launchTask(
+                                    id = "tracker_sync_all",
+                                    label = "Syncing All Trackers",
+                                    initialDetail = "Syncing connected accounts...",
+                                    toastContext = appCtx
+                                ) { onProgress ->
+                                    val drain = syncEngine.drainQueueDetailed()
+                                    val count = syncEngine.pullRemoteLibraries { status ->
+                                        onProgress(status, null)
                                     }
+                                    val summaryText = buildString {
+                                        append("Sync complete")
+                                        if (drain.pushed > 0) append(" · pushed ${drain.pushed}")
+                                        if (drain.failed > 0) append(" · ${drain.failed} push failed")
+                                        append(" · $count pulled/updated")
+                                    }
+                                    com.omnitrack.app.data.sync.GlobalSyncResult(
+                                        taskId = "tracker_sync_all",
+                                        message = summaryText,
+                                        isError = drain.failed > 0 || drain.expiredAuth
+                                    )
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -424,13 +421,17 @@ fun TrackerAccountsSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(DarkSurfaceElevated)
+                                .background(DarkSurface)
                                 .border(1.dp, GlassBorder, RoundedCornerShape(16.dp))
                         ) {
                             services.forEachIndexed { index, svc ->
                                 val connected = isServiceConnected(svc, tokens, mdblistApiKey, mdblistTrackerEnabled)
                                 val verState = verifiedNames[svc]
+                                val bgImport = activeGlobalTasks.firstOrNull { it.id == "tracker_import_${svc.name}" }
+                                val bgPush = activeGlobalTasks.firstOrNull { it.id == "tracker_push_${svc.name}" }
                                 val statusSubtitle = when {
+                                    bgImport != null -> bgImport.detail?.takeIf { it.isNotBlank() } ?: "Importing in background..."
+                                    bgPush != null -> bgPush.detail?.takeIf { it.isNotBlank() } ?: "Syncing in background..."
                                     !connected -> "Not connected"
                                     verState is VerificationState.Verified -> "Connected · ${verState.username}"
                                     verState is VerificationState.Checking -> "Verifying account..."
@@ -465,13 +466,13 @@ fun TrackerAccountsSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(DarkSurfaceElevated)
+                            .background(DarkSurface)
                             .border(1.dp, GlassBorder, RoundedCornerShape(16.dp))
                     ) {
                         TrackerGroupedRow(
                             code = "CSV",
                             title = "Goodreads & StoryGraph CSV",
-                            subtitle = if (isImportingLocal) "Importing..." else "Import books, shelves, ratings & pages",
+                            subtitle = if (isImportingGoodreads) "Importing in background..." else "Import books, shelves, ratings & pages",
                             isConnected = false,
                             onClick = { goodreadsCsvPicker.launch(arrayOf("text/*", "text/csv", "application/csv", "*/*")) }
                         )
@@ -479,7 +480,7 @@ fun TrackerAccountsSheet(
                         TrackerGroupedRow(
                             code = "LBX",
                             title = "Letterboxd CSV",
-                            subtitle = "Import movies & ratings from Letterboxd export",
+                            subtitle = if (isImportingLetterboxd) "Importing in background..." else "Import movies & ratings from Letterboxd export",
                             isConnected = false,
                             onClick = { letterboxdCsvPicker.launch(arrayOf("text/*", "text/csv", "application/csv", "*/*")) }
                         )
@@ -487,7 +488,7 @@ fun TrackerAccountsSheet(
                         TrackerGroupedRow(
                             code = "XML",
                             title = "MyAnimeList XML Export",
-                            subtitle = "Import exported MAL anime or manga list",
+                            subtitle = if (isImportingMalXml) "Importing in background..." else "Import exported MAL anime or manga list",
                             isConnected = false,
                             onClick = { malXmlPicker.launch(arrayOf("text/xml", "application/xml", "text/*", "*/*")) }
                         )
@@ -516,12 +517,20 @@ fun TrackerAccountsSheet(
                     onLaunchOAuth = {
                         when (activeService) {
                             TrackerServiceId.ANILIST -> {
-                                context.startActivity(
-                                    Intent(
-                                        Intent.ACTION_VIEW,
-                                        Uri.parse("https://anilist.co/api/v2/oauth/authorize?client_id=${TrackerAccountVerifier.ANILIST_CLIENT_ID}&response_type=token")
+                                scope.launch {
+                                    val state = com.omnitrack.app.data.sync.OAuthCallbackPolicy.bindState(
+                                        "anilist",
+                                        TrackerAccountVerifier.generateOAuthState()
                                     )
-                                )
+                                    TrackerAccountVerifier.pendingOAuthState = state
+                                    tokenManager.saveOAuthState(state)
+                                    context.startActivity(
+                                        Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse("https://anilist.co/api/v2/oauth/authorize?client_id=${TrackerAccountVerifier.ANILIST_CLIENT_ID}&response_type=token&state=${Uri.encode(state)}")
+                                        )
+                                    )
+                                }
                             }
                             TrackerServiceId.MAL -> {
                                 scope.launch {
@@ -536,13 +545,16 @@ fun TrackerAccountsSheet(
                                         return@launch
                                     }
                                     val verifier = PkceUtil.generateCodeVerifier()
-                                    val state = TrackerAccountVerifier.generateOAuthState()
+                                    val state = com.omnitrack.app.data.sync.OAuthCallbackPolicy.bindState(
+                                        "mal",
+                                        TrackerAccountVerifier.generateOAuthState()
+                                    )
                                     TrackerAccountVerifier.pendingMalVerifier = verifier
                                     TrackerAccountVerifier.pendingOAuthState = state
                                     tokenManager.saveMalVerifier(verifier)
                                     tokenManager.saveOAuthState(state)
                                     val redirectUri = "omnitrack://auth/mal"
-                                    val url = "https://myanimelist.net/v1/oauth2/authorize?response_type=code&client_id=$effectiveClientId&code_challenge=$verifier&code_challenge_method=plain&redirect_uri=$redirectUri&state=$state"
+                                    val url = "https://myanimelist.net/v1/oauth2/authorize?response_type=code&client_id=$effectiveClientId&code_challenge=$verifier&code_challenge_method=plain&redirect_uri=$redirectUri&state=${Uri.encode(state)}"
                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                 }
                             }
@@ -551,13 +563,16 @@ fun TrackerAccountsSheet(
                                     val effectiveClientId = customTraktClientId.takeIf { it.isNotBlank() } ?: TrackerAccountVerifier.TRAKT_CLIENT_ID
                                     val verifier = TrackerAccountVerifier.generatePkceVerifier()
                                     val challenge = TrackerAccountVerifier.generatePkceS256Challenge(verifier)
-                                    val state = TrackerAccountVerifier.generateOAuthState()
+                                    val state = com.omnitrack.app.data.sync.OAuthCallbackPolicy.bindState(
+                                        "trakt",
+                                        TrackerAccountVerifier.generateOAuthState()
+                                    )
                                     TrackerAccountVerifier.pendingTraktVerifier = verifier
                                     TrackerAccountVerifier.pendingOAuthState = state
                                     tokenManager.saveTraktVerifier(verifier)
                                     tokenManager.saveOAuthState(state)
                                     val authUri = Uri.parse(
-                                        "https://trakt.tv/oauth/authorize?response_type=code&client_id=$effectiveClientId&redirect_uri=omnitrack://auth/trakt&code_challenge=$challenge&code_challenge_method=S256&state=$state"
+                                        "https://trakt.tv/oauth/authorize?response_type=code&client_id=$effectiveClientId&redirect_uri=omnitrack://auth/trakt&code_challenge=$challenge&code_challenge_method=S256&state=${Uri.encode(state)}"
                                     )
                                     context.startActivity(Intent(Intent.ACTION_VIEW, authUri))
                                 }
@@ -583,13 +598,16 @@ fun TrackerAccountsSheet(
                                         ).show()
                                         return@launch
                                     }
-                                    val state = TrackerAccountVerifier.generateOAuthState()
+                                    val state = com.omnitrack.app.data.sync.OAuthCallbackPolicy.bindState(
+                                        "bangumi",
+                                        TrackerAccountVerifier.generateOAuthState()
+                                    )
                                     TrackerAccountVerifier.pendingOAuthState = state
                                     tokenManager.saveOAuthState(state)
                                     context.startActivity(
                                         Intent(
                                             Intent.ACTION_VIEW,
-                                            Uri.parse("https://bgm.tv/oauth/authorize?client_id=${TrackerAccountVerifier.BANGUMI_CLIENT_ID}&response_type=code&redirect_uri=omnitrack://auth/bangumi&state=$state")
+                                            Uri.parse("https://bgm.tv/oauth/authorize?client_id=${TrackerAccountVerifier.BANGUMI_CLIENT_ID}&response_type=code&redirect_uri=omnitrack://auth/bangumi&state=${Uri.encode(state)}")
                                         )
                                     )
                                 }
@@ -597,12 +615,15 @@ fun TrackerAccountsSheet(
                             TrackerServiceId.COMICK -> {
                                 scope.launch {
                                     val pkce = PkceUtil.generateS256Codes()
-                                    val state = TrackerAccountVerifier.generateOAuthState()
+                                    val state = com.omnitrack.app.data.sync.OAuthCallbackPolicy.bindState(
+                                        "comick",
+                                        TrackerAccountVerifier.generateOAuthState()
+                                    )
                                     TrackerAccountVerifier.pendingComickVerifier = pkce.codeVerifier
                                     TrackerAccountVerifier.pendingOAuthState = state
                                     tokenManager.saveComickVerifier(pkce.codeVerifier)
                                     tokenManager.saveOAuthState(state)
-                                    val url = "https://comick.dev/api/auth/oauth2/authorize?client_id=${TrackerAccountVerifier.COMICK_CLIENT_ID}&redirect_uri=${TrackerAccountVerifier.COMICK_REDIRECT_URI}&response_type=code&scope=library:read%20library:write%20offline_access&resource=https://api.comick.dev/integrations/v1&code_challenge=${pkce.codeChallenge}&code_challenge_method=S256&state=$state"
+                                    val url = "https://comick.dev/api/auth/oauth2/authorize?client_id=${TrackerAccountVerifier.COMICK_CLIENT_ID}&redirect_uri=${TrackerAccountVerifier.COMICK_REDIRECT_URI}&response_type=code&scope=library:read%20library:write%20offline_access&resource=https://api.comick.dev/integrations/v1&code_challenge=${pkce.codeChallenge}&code_challenge_method=S256&state=${Uri.encode(state)}"
                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                 }
                             }
@@ -663,7 +684,12 @@ fun TrackerAccountsSheet(
                             val clean = tokenInput.trim()
                             when (activeService) {
                                 TrackerServiceId.VNDB -> tokenManager.saveVndbToken(clean)
-                                TrackerServiceId.TMDB -> tokenManager.saveTmdbToken(clean)
+                                TrackerServiceId.TMDB -> {
+                                    tokenManager.saveTmdbToken(clean)
+                                    if (clean.isNotBlank() && !clean.contains('.')) {
+                                        app.preferenceManager.updateTmdbApiKey(clean)
+                                    }
+                                }
                                 TrackerServiceId.HARDCOVER -> tokenManager.saveHardcoverToken(clean)
                                 TrackerServiceId.ANILIST -> tokenManager.saveAnilistToken(clean)
                                 TrackerServiceId.MAL -> tokenManager.saveMalToken(clean)
@@ -692,21 +718,17 @@ fun TrackerAccountsSheet(
                         }
                     },
                     onImportLibrary = {
-                        com.omnitrack.app.util.AppLogger.i("TrackerSync", "ImportLibrary start: ${activeService.name}")
-                        val syncTaskId = "tracker_import_${activeService.name}"
-                        com.omnitrack.app.data.sync.GlobalSyncStatusManager.start(
+                        val svc = activeService
+                        val syncTaskId = "tracker_import_${svc.name}"
+                        val appCtx = context.applicationContext
+                        com.omnitrack.app.data.sync.GlobalSyncStatusManager.launchTask(
                             id = syncTaskId,
-                            label = "Syncing ${activeService.title}"
-                        )
-                        try {
-                            val onStatusUpdate: (String) -> Unit = { msg ->
-                                com.omnitrack.app.data.sync.GlobalSyncStatusManager.update(
-                                    id = syncTaskId,
-                                    label = "Syncing ${activeService.title}",
-                                    detail = msg
-                                )
-                            }
-                            val res = when (activeService) {
+                            label = "Importing ${svc.title}",
+                            toastContext = appCtx
+                        ) { onProgress ->
+                            com.omnitrack.app.util.AppLogger.i("TrackerSync", "ImportLibrary start: ${svc.name}")
+                            val onStatusUpdate: (String) -> Unit = { msg -> onProgress(msg, null) }
+                            val res = when (svc) {
                                 TrackerServiceId.ANILIST -> syncEngine.importAniListLibrary(onStatusUpdate)
                                 TrackerServiceId.MAL -> syncEngine.importMalLibrary(onStatusUpdate)
                                 TrackerServiceId.TRAKT -> syncEngine.importTraktLibrary(onStatusUpdate)
@@ -718,68 +740,74 @@ fun TrackerAccountsSheet(
                                 TrackerServiceId.MDBLIST -> syncEngine.importMdblistLibrary(onStatusUpdate)
                                 TrackerServiceId.COMICK, TrackerServiceId.TMDB -> null
                             }
-                            com.omnitrack.app.util.AppLogger.i("TrackerSync", "ImportLibrary finish: ${activeService.name} result=$res")
-                            res
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            com.omnitrack.app.util.AppLogger.e("TrackerSync", "ImportLibrary error: ${activeService.name}: ${e.message}", e)
-                            throw e
-                        } finally {
-                            com.omnitrack.app.data.sync.GlobalSyncStatusManager.finish(syncTaskId)
+                            com.omnitrack.app.util.AppLogger.i("TrackerSync", "ImportLibrary finish: ${svc.name} result=$res")
+                            val msg = when {
+                                res == null -> "${svc.title}: nothing to import"
+                                res.error != null -> "${svc.title}: ${res.error}"
+                                else -> "${svc.title}: Imported ${res.imported} new · Updated ${res.updated} · Up to date ${res.skipped}"
+                            }
+                            com.omnitrack.app.data.sync.GlobalSyncResult(
+                                taskId = syncTaskId,
+                                message = msg,
+                                isError = res?.error != null
+                            )
                         }
                     },
                     onSyncNow = {
-                        val syncTaskId = "tracker_push_${activeService.name}"
-                        com.omnitrack.app.data.sync.GlobalSyncStatusManager.start(
+                        val svc = activeService
+                        val syncTaskId = "tracker_push_${svc.name}"
+                        val appCtx = context.applicationContext
+                        val traktCustomIdSnapshot = customTraktClientId
+                        com.omnitrack.app.data.sync.GlobalSyncStatusManager.launchTask(
                             id = syncTaskId,
-                            label = "Syncing ${activeService.title}"
-                        )
-                        try {
+                            label = "Syncing ${svc.title}",
+                            toastContext = appCtx
+                        ) {
                             val verify = TrackerAccountVerifier.verifyWithAutoRefresh(
-                                serviceKey = activeService.name,
+                                serviceKey = svc.name,
                                 tokenManager = tokenManager,
-                                customTraktClientId = customTraktClientId
+                                customTraktClientId = traktCustomIdSnapshot
                             )
-                            verifiedNames = verifiedNames + (activeService to verify)
+                            withContext(Dispatchers.Main) {
+                                verifiedNames = verifiedNames + (svc to verify)
+                            }
                             if (verify is VerificationState.Failed) {
-                                val errMsg = "${activeService.title}: ${verify.message}"
-                                com.omnitrack.app.util.AppLogger.w("TrackerSync", "Verify failed for ${activeService.name}: ${verify.message}")
-                                Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
-                                errMsg
+                                val errMsg = "${svc.title}: ${verify.message}"
+                                com.omnitrack.app.util.AppLogger.w("TrackerSync", "Verify failed for ${svc.name}: ${verify.message}")
+                                com.omnitrack.app.data.sync.GlobalSyncResult(
+                                    taskId = syncTaskId,
+                                    message = errMsg,
+                                    isError = true
+                                )
                             } else {
-                                val summary = syncEngine.drainQueueDetailed(activeService.name)
+                                val summary = syncEngine.drainQueueDetailed(svc.name)
                                 val handle = (verify as? VerificationState.Verified)?.username
                                 val msg = when {
-                                    summary.expiredAuth -> "${activeService.title} session expired — tap Reconnect"
-                                    summary.failed > 0 -> "${activeService.title}: pushed ${summary.pushed}, ${summary.failed} failed (${summary.lastError ?: "network error"})"
-                                    summary.pushed > 0 -> "${activeService.title}${handle?.let { " ($it)" }.orEmpty()} · pushed ${summary.pushed} queued change(s)"
-                                    else -> "${activeService.title} verified${handle?.let { " ($it)" }.orEmpty()} · 0 queued pushes"
+                                    summary.expiredAuth -> "${svc.title} session expired — tap Reconnect"
+                                    summary.failed > 0 -> "${svc.title}: pushed ${summary.pushed}, ${summary.failed} failed (${summary.lastError ?: "network error"})"
+                                    summary.pushed > 0 -> "${svc.title}${handle?.let { " ($it)" }.orEmpty()} · pushed ${summary.pushed} queued change(s)"
+                                    else -> "${svc.title} verified${handle?.let { " ($it)" }.orEmpty()} · 0 queued pushes"
                                 }
-                                com.omnitrack.app.util.AppLogger.i("TrackerSync", "SyncNow ${activeService.name}: $msg")
-                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                msg
+                                com.omnitrack.app.util.AppLogger.i("TrackerSync", "SyncNow ${svc.name}: $msg")
+                                com.omnitrack.app.data.sync.GlobalSyncResult(
+                                    taskId = syncTaskId,
+                                    message = msg,
+                                    isError = summary.expiredAuth || summary.failed > 0
+                                )
                             }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            val err = "Sync error: ${e.message}"
-                            com.omnitrack.app.util.AppLogger.e("TrackerSync", "SyncNow ${activeService.name} error: ${e.message}", e)
-                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
-                            err
-                        } finally {
-                            com.omnitrack.app.data.sync.GlobalSyncStatusManager.finish(syncTaskId)
                         }
                     },
                     onDisconnect = {
+                        val svc = activeService
                         scope.launch {
-                            if (activeService == TrackerServiceId.MDBLIST) {
-                                tokenManager.saveMdblistTokens(null, null)
-                                app.preferenceManager.setMdblistTrackerEnabled(false)
-                            } else {
-                                tokenManager.clearTrackerToken(activeService.name)
-                            }
-                            Toast.makeText(context, "${activeService.title} disconnected", Toast.LENGTH_SHORT).show()
+                            val pendingCount = runCatching {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    app.database.syncQueueDao().getPendingTasksSnapshot()
+                                        .count { it.trackerType.equals(svc.name, ignoreCase = true) }
+                                }
+                            }.getOrDefault(0)
+                            pendingDisconnectQueuedCount = pendingCount
+                            pendingDisconnectService = svc
                         }
                     },
                     onTmdbSignIn = {
@@ -974,870 +1002,57 @@ fun TrackerAccountsSheet(
             onDismiss = { showBackupRestoreSheet = false }
         )
     }
-}
 
-private fun isServiceConnected(
-    service: TrackerServiceId,
-    tokens: TrackerTokens,
-    mdblistApiKey: String = "",
-    mdblistTrackerEnabled: Boolean = false
-): Boolean = when (service) {
-    TrackerServiceId.ANILIST -> !tokens.anilistToken.isNullOrBlank()
-    TrackerServiceId.MAL -> !tokens.malToken.isNullOrBlank()
-    TrackerServiceId.BANGUMI -> !tokens.bangumiToken.isNullOrBlank()
-    TrackerServiceId.COMICK -> !tokens.comickToken.isNullOrBlank()
-    TrackerServiceId.TRAKT -> !tokens.traktToken.isNullOrBlank()
-    TrackerServiceId.SIMKL -> !tokens.simklToken.isNullOrBlank()
-    TrackerServiceId.MDBLIST -> !tokens.mdblistToken.isNullOrBlank() || (mdblistTrackerEnabled && mdblistApiKey.isNotBlank())
-    TrackerServiceId.TMDB -> !tokens.tmdbToken.isNullOrBlank()
-    TrackerServiceId.STEAM -> !tokens.steamApiKey.isNullOrBlank() && !tokens.steamId64.isNullOrBlank()
-    TrackerServiceId.VNDB -> !tokens.vndbToken.isNullOrBlank()
-    TrackerServiceId.HARDCOVER -> !tokens.hardcoverToken.isNullOrBlank()
-}
-
-@Composable
-private fun TrackerGroupedRow(
-    code: String,
-    title: String,
-    subtitle: String,
-    isConnected: Boolean,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        TrackerBrandLogo(
-            serviceKey = code,
-            size = 30.dp,
-            cornerRadius = 6.dp
-        )
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (isConnected) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(AccentGold)
-                    )
-                }
-                Text(
-                    text = subtitle,
-                    fontSize = 12.sp,
-                    color = TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = TextSecondary,
-            modifier = Modifier.size(20.dp)
-        )
-    }
-}
-
-@Composable
-private fun TrackerAccountDetailView(
-    service: TrackerServiceId,
-    tokens: TrackerTokens,
-    mdblistApiKey: String = "",
-    mdblistTrackerEnabled: Boolean = false,
-    verificationState: VerificationState,
-    onBack: () -> Unit,
-    onRefreshCheck: () -> Unit,
-    onLaunchOAuth: () -> Unit,
-    onTraktDeviceCode: () -> Unit,
-    onMdblistOAuthSignIn: () -> Unit = {},
-    onSaveManualToken: (String) -> Unit,
-    onSaveSteam: (String, String) -> Unit,
-    onImportLibrary: suspend () -> TrackerImportResult?,
-    onSyncNow: suspend () -> String,
-    onDisconnect: () -> Unit,
-    onTmdbSignIn: () -> Unit = {}
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val connected = isServiceConnected(service, tokens, mdblistApiKey, mdblistTrackerEnabled)
-
-    var isImporting by remember(service) { mutableStateOf(false) }
-    var lastImportResult by remember(service) { mutableStateOf<TrackerImportResult?>(null) }
-    var isSyncingNow by remember(service) { mutableStateOf(false) }
-    var lastSyncMessage by remember(service) { mutableStateOf<String?>(null) }
-
-    var manualTokenInput by remember(service, mdblistApiKey) {
-        mutableStateOf(if (service == TrackerServiceId.MDBLIST) mdblistApiKey else "")
-    }
-    var showTokenText by remember { mutableStateOf(false) }
-
-    var steamKeyInput by remember(service, tokens.steamApiKey) { mutableStateOf(tokens.steamApiKey.orEmpty()) }
-    var steamIdInput by remember(service, tokens.steamId64) { mutableStateOf(tokens.steamId64.orEmpty()) }
-    var showSteamKey by remember { mutableStateOf(false) }
-
-    // Back Header
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back",
-                tint = TextPrimary
-            )
-        }
-        Spacer(modifier = Modifier.width(4.dp))
-        TrackerBrandLogo(
-            serviceKey = service.name.lowercase(),
-            size = 28.dp,
-            cornerRadius = 6.dp
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = service.title,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary
-            )
-            Text(
-                text = service.subtitle,
-                fontSize = 12.sp,
-                color = TextSecondary
-            )
-        }
-        if (connected) {
-            IconButton(onClick = onRefreshCheck, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = "Re-check connection",
-                    tint = AccentGold,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-    }
-
-    // Connected Summary Panel
-    if (connected) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(DarkSurfaceElevated)
-                .border(1.dp, GlassBorder, RoundedCornerShape(16.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(AccentGold)
-                )
-                val statusLabel = when (verificationState) {
-                    is VerificationState.Verified -> "Signed in as ${verificationState.username}"
-                    is VerificationState.Checking -> "Verifying account..."
-                    is VerificationState.Failed -> "Verification warning: ${verificationState.message}"
-                    VerificationState.Idle -> "Connected"
-                }
-                Text(
-                    text = statusLabel,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TextPrimary
-                )
-            }
-
-            if (service == TrackerServiceId.TMDB || service == TrackerServiceId.COMICK) {
-                if (service == TrackerServiceId.TMDB) {
-                    val hasTmdbSession = !tokens.tmdbSessionId.isNullOrBlank()
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (hasTmdbSession) AccentGold.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = if (hasTmdbSession) "Write sync active" else "Read-only API key",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (hasTmdbSession) AccentGold else TextSecondary
-                        )
-                    }
-                    Text(
-                        text = if (hasTmdbSession) {
-                            "Signed in with TMDb user session — ratings push automatically and metadata/adaptations stay synced."
-                        } else {
-                            "API key handles Movie & Show metadata automatically. Sign in to TMDb to push personal ratings."
-                        },
-                        fontSize = 12.sp,
-                        color = TextSecondary
-                    )
-                    Button(
-                        onClick = onTmdbSignIn,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (hasTmdbSession) DarkSurfaceCard else AccentGold,
-                            contentColor = if (hasTmdbSession) TextPrimary else AmoledBlack
-                        ),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth().height(42.dp)
-                    ) {
-                        Text(
-                            text = if (hasTmdbSession) "Re-authorize TMDb Session" else "Sign in to TMDb (Enable Sync)",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                } else {
-                    Text(
-                        text = "Connected for chapter progress syncing while reading Manga.",
-                        fontSize = 12.sp,
-                        color = TextSecondary
-                    )
-                }
-            } else {
-                Button(
-                    onClick = {
-                        if (!isImporting) {
-                            scope.launch {
-                                isImporting = true
-                                try {
-                                    lastImportResult = onImportLibrary()
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    lastImportResult = TrackerImportResult(0, 0, 0, e.message ?: "Import failed")
-                                } finally {
-                                    isImporting = false
-                                }
-                            }
-                        }
-                    },
-                    enabled = !isImporting,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AccentGold,
-                        contentColor = AmoledBlack
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(46.dp)
-                ) {
-                    if (isImporting) {
-                        CircularProgressIndicator(
-                            color = AmoledBlack,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Importing ${service.title} Library...", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    } else {
-                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Import Full Library", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            lastImportResult?.let { res ->
-                val summaryMsg = res.error
-                    ?: "Imported ${res.imported} new · Updated ${res.updated} · Up to date ${res.skipped}"
-                Text(
-                    text = summaryMsg,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (res.error != null) Color(0xFFFCA5A5) else AccentGold
-                )
-            }
-
-            if (verificationState is VerificationState.Failed &&
-                (verificationState.message.contains("expired", ignoreCase = true) ||
-                    verificationState.message.contains("401") ||
-                    verificationState.message.contains("403")) &&
-                service in listOf(
-                    TrackerServiceId.ANILIST,
-                    TrackerServiceId.MAL,
-                    TrackerServiceId.TRAKT,
-                    TrackerServiceId.SIMKL,
-                    TrackerServiceId.BANGUMI,
-                    TrackerServiceId.COMICK
-                )
-            ) {
-                Button(
-                    onClick = onLaunchOAuth,
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = AmoledBlack),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth().height(42.dp)
-                ) {
-                    Text("Reconnect ${service.title}", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-
-            lastSyncMessage?.let { msg ->
-                val isError = msg.contains("failed", ignoreCase = true) ||
-                    msg.contains("error", ignoreCase = true) ||
-                    msg.contains("expired", ignoreCase = true)
-                Text(
-                    text = msg,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (isError) Color(0xFFFCA5A5) else AccentGold
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        if (!isSyncingNow) {
-                            scope.launch {
-                                isSyncingNow = true
-                                try {
-                                    lastSyncMessage = onSyncNow()
-                                } finally {
-                                    isSyncingNow = false
-                                }
-                            }
-                        }
-                    },
-                    enabled = !isSyncingNow,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, GlassBorder),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    if (isSyncingNow) {
-                        CircularProgressIndicator(
-                            color = AccentGold,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Syncing...", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    } else {
-                        Text("Sync Now", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = onDisconnect,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, Color(0xFF7F1D1D)),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Sign Out", color = Color(0xFFFCA5A5), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
-
-    // Connect / Credentials Form
-    if (service == TrackerServiceId.STEAM) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(DarkSurfaceElevated)
-                .border(1.dp, GlassBorder, RoundedCornerShape(16.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = if (connected) "Update Steam Credentials" else "Connect Steam",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary
-            )
-            Text(
-                text = "Make sure Steam Profile & Game Details are public so owned games and playtime can import.",
-                fontSize = 12.sp,
-                color = TextSecondary
-            )
-
-            DetailTextInputRow(
-                label = "Steam Web API Key",
-                value = steamKeyInput,
-                onValueChange = { steamKeyInput = it },
-                placeholder = "32-character key from steamcommunity.com/dev/apikey",
-                isMasked = !showSteamKey,
-                onToggleMask = { showSteamKey = !showSteamKey }
-            )
-
-            DetailTextInputRow(
-                label = "SteamID64 or Profile URL",
-                value = steamIdInput,
-                onValueChange = { steamIdInput = it },
-                placeholder = "76561198... or custom profile name",
-                isMasked = false,
-                onToggleMask = null
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://steamcommunity.com/dev/apikey")))
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, GlassBorder),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Get API Key", color = TextPrimary, fontSize = 12.sp)
-                }
-                Button(
-                    onClick = { onSaveSteam(steamKeyInput, steamIdInput) },
-                    enabled = steamKeyInput.isNotBlank() && steamIdInput.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = AmoledBlack),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Save & Verify", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    } else if (!connected) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(DarkSurfaceElevated)
-                .border(1.dp, GlassBorder, RoundedCornerShape(16.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            val supportsBrowserSignIn = service in listOf(
-                TrackerServiceId.ANILIST,
-                TrackerServiceId.MAL,
-                TrackerServiceId.TRAKT,
-                TrackerServiceId.SIMKL,
-                TrackerServiceId.BANGUMI,
-                TrackerServiceId.COMICK
-            )
-
-            if (supportsBrowserSignIn) {
-                Button(
-                    onClick = onLaunchOAuth,
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = AmoledBlack),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(46.dp)
-                ) {
-                    Text(
-                        text = if (service == TrackerServiceId.SIMKL) "Connect with SIMKL PIN" else "Sign in with ${service.title}",
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                if (service == TrackerServiceId.TRAKT) {
-                    OutlinedButton(
-                        onClick = onTraktDeviceCode,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, GlassBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Use 8-Character TV Activation Code", color = TextPrimary, fontSize = 12.5.sp)
-                    }
-                }
-            } else {
-                val tokenUrl = when (service) {
-                    TrackerServiceId.VNDB -> "https://vndb.org/u/tokens"
-                    TrackerServiceId.TMDB -> "https://www.themoviedb.org/settings/api"
-                    TrackerServiceId.MDBLIST -> "https://mdblist.com/preferences/"
-                    TrackerServiceId.HARDCOVER -> "https://hardcover.app/account/api"
-                    else -> ""
-                }
-                if (service == TrackerServiceId.MDBLIST) {
-                    Button(
-                        onClick = { onMdblistOAuthSignIn() },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = AmoledBlack),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Sign in with MDBList Account", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Text(
-                        text = "Connect directly with your MDBList account, or paste a personal API key below.",
-                        fontSize = 11.5.sp,
-                        color = TextSecondary
-                    )
-                }
-                DetailTextInputRow(
-                    label = if (service == TrackerServiceId.MDBLIST) "Personal API Key (Optional)" else "${service.title} Personal Token",
-                    value = manualTokenInput,
-                    onValueChange = { manualTokenInput = it },
-                    placeholder = if (service == TrackerServiceId.MDBLIST) "Paste MDBList API key" else "Paste personal API token",
-                    isMasked = !showTokenText,
-                    onToggleMask = { showTokenText = !showTokenText }
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (tokenUrl.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(tokenUrl))) },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, GlassBorder),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = if (service == TrackerServiceId.MDBLIST) "Get API Key" else "Create Token",
-                                color = TextPrimary,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = { onSaveManualToken(manualTokenInput) },
-                        enabled = manualTokenInput.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = AmoledBlack),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Save & Connect", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-    }
-
-    Spacer(modifier = Modifier.height(14.dp))
-}
-
-@Composable
-private fun DetailTextInputRow(
-    label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    isMasked: Boolean,
-    onToggleMask: (() -> Unit)?
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(text = label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(DarkSurfaceCard)
-                .border(1.dp, GlassBorder, RoundedCornerShape(10.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                visualTransformation = if (isMasked) PasswordVisualTransformation() else VisualTransformation.None,
-                modifier = Modifier.weight(1f),
-                textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
-                cursorBrush = SolidColor(AccentGold),
-                decorationBox = { inner ->
-                    if (value.isEmpty()) {
-                        Text(placeholder, color = TextSecondary.copy(alpha = 0.6f), fontSize = 12.sp)
-                    }
-                    inner()
-                }
-            )
-            if (onToggleMask != null) {
-                IconButton(onClick = onToggleMask, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = if (isMasked) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                        contentDescription = null,
-                        tint = TextSecondary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PinAuthorizeDialog(
-    title: String,
-    instruction: String,
-    codeText: String,
-    verifyUrl: String,
-    onCopy: () -> Unit,
-    onOpenUrl: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(DarkSurfaceElevated)
-                .border(1.dp, GlassBorder, RoundedCornerShape(20.dp))
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = title,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary
-            )
-            Text(
-                text = "$instruction ($verifyUrl)",
-                fontSize = 12.sp,
-                color = TextSecondary,
-                textAlign = TextAlign.Center
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(AmoledBlack)
-                    .border(1.dp, AccentGold.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
-                    .padding(vertical = 14.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = codeText,
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.Black,
-                    color = AccentGold,
-                    letterSpacing = 4.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onCopy,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, GlassBorder)
-                ) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Copy", color = TextPrimary, fontSize = 12.sp)
-                }
-                Button(
-                    onClick = onOpenUrl,
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentGold, contentColor = AmoledBlack),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Open Link", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TrackerAutomationControlsSection(
-    app: OmniTrackApplication
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val prefManager = app.preferenceManager
-    val autoBindEnabled by prefManager.trackerAutoBindEnabled.collectAsState(
-        initial = com.omnitrack.app.data.preferences.PreferenceManager.cachedTrackerAutoBindEnabled
-    )
-    val autoPullEnabled by prefManager.trackerAutoPullEnabled.collectAsState(
-        initial = com.omnitrack.app.data.preferences.PreferenceManager.cachedTrackerAutoPullEnabled
-    )
-    val autoPushEnabled by prefManager.trackerAutoPushEnabled.collectAsState(
-        initial = com.omnitrack.app.data.preferences.PreferenceManager.cachedTrackerAutoPushEnabled
-    )
-    var showUnbindAllDialog by remember { mutableStateOf(false) }
-    var isUnbinding by remember { mutableStateOf(false) }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = "AUTOMATION & SYNC CONTROLS",
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.8.sp,
-            color = TextSecondary
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(DarkSurfaceElevated)
-                .border(1.dp, GlassBorder, RoundedCornerShape(16.dp))
-                .padding(horizontal = 14.dp, vertical = 6.dp)
-        ) {
-            TrackerAutomationToggleRow(
-                title = "Auto-Bind Trackers",
-                subtitle = "Automatically match and link tracker IDs when opening details",
-                checked = autoBindEnabled,
-                onCheckedChange = { enabled ->
-                    scope.launch { prefManager.setTrackerAutoBindEnabled(enabled) }
-                }
-            )
-            HorizontalDivider(color = GlassBorder, thickness = 0.5.dp)
-            TrackerAutomationToggleRow(
-                title = "Auto-Pull from Trackers",
-                subtitle = "Automatically fetch progress updates on details open or app return",
-                checked = autoPullEnabled,
-                onCheckedChange = { enabled ->
-                    scope.launch { prefManager.setTrackerAutoPullEnabled(enabled) }
-                }
-            )
-            HorizontalDivider(color = GlassBorder, thickness = 0.5.dp)
-            TrackerAutomationToggleRow(
-                title = "Auto-Push to Trackers",
-                subtitle = "Automatically send progress, status, and ratings to linked trackers",
-                checked = autoPushEnabled,
-                onCheckedChange = { enabled ->
-                    scope.launch { prefManager.setTrackerAutoPushEnabled(enabled) }
-                }
-            )
-            HorizontalDivider(color = GlassBorder, thickness = 0.5.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = !isUnbinding) { showUnbindAllDialog = true }
-                    .padding(vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = "Unbind All Trackers (Entire Library)",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFEF4444)
-                    )
-                    Text(
-                        text = "Unlink tracker IDs from every library entry without deleting local progress or files",
-                        fontSize = 11.5.sp,
-                        color = TextSecondary
-                    )
-                }
-                if (isUnbinding) {
-                    CircularProgressIndicator(
-                        color = Color(0xFFEF4444),
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-        }
-    }
-
-    if (showUnbindAllDialog) {
+    pendingDisconnectService?.let { svc ->
         AlertDialog(
-            onDismissRequest = { showUnbindAllDialog = false },
+            onDismissRequest = { pendingDisconnectService = null },
             containerColor = DarkSurfaceElevated,
             title = {
                 Text(
-                    text = "Unbind All Library Trackers?",
+                    text = "Sign out of ${svc.title}?",
                     color = TextPrimary,
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
+                val queueNote = if (pendingDisconnectQueuedCount > 0) {
+                    "You have $pendingDisconnectQueuedCount unsynced change(s) queued for ${svc.title}. Signing out will cancel active syncs and clear those queued pushes. Your local library entries stay untouched."
+                } else {
+                    "This disconnects ${svc.title} on this device. Your local library entries and ratings will stay untouched."
+                }
                 Text(
-                    text = "This removes all linked tracker IDs from every entry in your library. Your entries, watch/read progress, ratings, notes, and local files will stay untouched.",
+                    text = queueNote,
                     color = TextSecondary,
-                    fontSize = 13.sp
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    showUnbindAllDialog = false
-                    isUnbinding = true
-                    scope.launch {
-                        val count = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            val allIds = app.repository.getAllMediaOnce().map { it.id }
-                            app.preferenceManager.markAllLibraryTrackersUnbound(allIds)
-                            app.repository.unbindAllTrackersInLibrary()
+                TextButton(
+                    onClick = {
+                        pendingDisconnectService = null
+                        com.omnitrack.app.data.sync.GlobalSyncStatusManager.cancelTask("tracker_import_${svc.name}")
+                        com.omnitrack.app.data.sync.GlobalSyncStatusManager.cancelTask("tracker_push_${svc.name}")
+                        scope.launch {
+                            if (svc == TrackerServiceId.MDBLIST) {
+                                tokenManager.saveMdblistTokens(null, null)
+                                app.preferenceManager.setMdblistTrackerEnabled(false)
+                            } else {
+                                tokenManager.clearTrackerToken(svc.name)
+                            }
+                            runCatching { app.repository.deleteAllSyncTasksForTracker(svc.name) }
+                            Toast.makeText(context, "${svc.title} disconnected", Toast.LENGTH_SHORT).show()
                         }
-                        isUnbinding = false
-                        Toast.makeText(
-                            context,
-                            if (count > 0) "Unbound trackers from $count entries" else "No entries had bound trackers",
-                            Toast.LENGTH_SHORT
-                        ).show()
                     }
-                }) {
-                    Text("Unbind All", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
+                ) {
+                    Text("Sign Out", color = androidx.compose.ui.graphics.Color(0xFFFCA5A5), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showUnbindAllDialog = false }) {
+                TextButton(onClick = { pendingDisconnectService = null }) {
                     Text("Cancel", color = TextSecondary)
                 }
             }
-        )
-    }
-}
-
-@Composable
-private fun TrackerAutomationToggleRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(
-                text = title,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = TextPrimary
-            )
-            Text(
-                text = subtitle,
-                fontSize = 11.5.sp,
-                color = TextSecondary
-            )
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = AmoledBlack,
-                checkedTrackColor = AccentGold,
-                uncheckedThumbColor = TextSecondary,
-                uncheckedTrackColor = Color.White.copy(alpha = 0.14f)
-            )
         )
     }
 }

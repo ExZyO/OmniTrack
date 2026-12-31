@@ -6,7 +6,8 @@ import android.os.Bundle
 import android.view.View
 import android.view.ViewTreeObserver
 import android.widget.Toast
-import androidx.activity.ComponentActivity
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,14 +17,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.omnitrack.app.data.model.extractFirstFanficUrl
 import com.omnitrack.app.data.preferences.PerformanceSettings
@@ -77,18 +85,47 @@ object SharedFanficUrlBus {
     }
 }
 
-class MainActivity : ComponentActivity() {
+// FragmentActivity (not ComponentActivity) so the Readium beta reader can host
+// EpubNavigatorFragment via supportFragmentManager. setContent works unchanged.
+class MainActivity : FragmentActivity() {
     private val startDestinationState = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Process-death guard for the Readium beta reader: EpubNavigatorFragment
+        // has no no-arg constructor, so fragment restoration after process death
+        // would crash. Return a plain dummy Fragment for it; the spike screen
+        // removes the dummy by tag and adds a real navigator once the
+        // Publication is reopened. Must be set before super.onCreate().
+        supportFragmentManager.fragmentFactory =
+            com.omnitrack.app.data.reader.ReadiumEpubEngine.createDummyNavigatorFactory()
+        // OS splash (real logo on black) hands off instantaneously to OmniStartupSplashOverlay on frame 0.
+        val splashScreen = installSplashScreen()
+        splashScreen.setOnExitAnimationListener { splashProvider ->
+            splashProvider.remove()
+        }
         super.onCreate(savedInstanceState)
+        // Immediately detach any process-death-restored dummy Readium fragments BEFORE
+        // Activity.onStart() runs performActivityCreated() on their restored child fragments,
+        // preventing IllegalStateException("Fragment omnitrack_readium_canvas_navigator does not have a view").
+        if (savedInstanceState != null) {
+            listOf(
+                "omnitrack_readium_canvas_navigator",
+                "omnitrack_readium_spike_navigator"
+            ).forEach { tag ->
+                supportFragmentManager.findFragmentByTag(tag)?.let { orphan ->
+                    runCatching {
+                        supportFragmentManager.beginTransaction()
+                            .remove(orphan)
+                            .commitNowAllowingStateLoss()
+                    }
+                }
+            }
+        }
         enableEdgeToEdge()
 
         val app = application as OmniTrackApplication
         handleAuthDeepLink(intent?.data, app)
         handleShareIntent(intent)
-
-        val startupReady = AtomicBoolean(false)
 
         setContent {
             val themeSettings by app.preferenceManager.themeSettings.collectAsState(initial = PreferenceManager.cachedThemeSettings)
@@ -102,8 +139,20 @@ class MainActivity : ComponentActivity() {
             } else {
                 activeSyncTasks
             }
-            val hasSyncBanner = visibleSyncTasks.isNotEmpty()
-            val hasLightSyncBanner = visibleSyncTasks.lastOrNull()?.let { !it.isError } == true
+            val latestSyncTask = visibleSyncTasks.lastOrNull()
+            var allowSyncBannerVisible by remember { mutableStateOf(false) }
+            LaunchedEffect(latestSyncTask != null, latestSyncTask?.isError) {
+                when {
+                    latestSyncTask == null -> allowSyncBannerVisible = false
+                    latestSyncTask.isError -> allowSyncBannerVisible = true
+                    !allowSyncBannerVisible -> {
+                        kotlinx.coroutines.delay(750L)
+                        allowSyncBannerVisible = true
+                    }
+                }
+            }
+            val showSyncBanner = latestSyncTask != null && (latestSyncTask.isError || allowSyncBannerVisible)
+            val hasLightSyncBanner = showSyncBanner && latestSyncTask?.isError == false
             val resolvedStart by startDestinationState
             LaunchedEffect(themeSettings) {
                 OmniThemeState.apply(themeSettings)
@@ -123,146 +172,242 @@ class MainActivity : ComponentActivity() {
             val hideUserPosterRatings by app.preferenceManager.hideUserPosterRatings.collectAsState(
                 initial = PreferenceManager.cachedHideUserPosterRatings
             )
+            val audiobookSettings by app.preferenceManager.audiobookSettings.collectAsState(
+                initial = PreferenceManager.cachedAudiobookSettings
+            )
+            val homeHeroSettings by app.preferenceManager.homeHeroSettings.collectAsState(
+                initial = PreferenceManager.cachedHomeHeroSettings
+            )
+            val audiobookLinkedMediaIds by remember {
+                app.repository.observeAudiobookLinkedMediaIds()
+            }.collectAsState(initial = emptySet())
+            val showGlobalAudiobookPlayer by app.audiobookController.showGlobalFullPlayer.collectAsState()
             OmniTrackTheme {
                 CompositionLocalProvider(
                     LocalPerformanceSettings provides perfSettings,
                     com.omnitrack.app.ui.components.LocalHideUnratedPosterRatings provides hideUnratedPosterRatings,
-                    com.omnitrack.app.ui.components.LocalHideUserPosterRatings provides hideUserPosterRatings
+                    com.omnitrack.app.ui.components.LocalHideUserPosterRatings provides hideUserPosterRatings,
+                    com.omnitrack.app.ui.components.LocalAudiobookLinkedMediaIds provides audiobookLinkedMediaIds,
+                    com.omnitrack.app.ui.components.LocalShowAudiobookCoverBadge provides audiobookSettings.showCoverAudioBadge,
+                    com.omnitrack.app.ui.components.LocalHomeShelfPosterWidthDp provides homeHeroSettings.shelfPosterWidthDp.dp
                 ) {
                     val startDest = resolvedStart
-                    if (startDest == null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(AmoledBlack)
-                        )
-                    } else {
-                        val navController = rememberNavController()
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            com.omnitrack.app.ui.components.GlobalSyncBanner(activeTasks = visibleSyncTasks)
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (startDest == null) {
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .then(
-                                        if (hasSyncBanner) Modifier.consumeWindowInsets(WindowInsets.statusBars)
-                                        else Modifier
+                                    .fillMaxSize()
+                                    .background(AmoledBlack)
+                            )
+                        } else {
+                            val navController = rememberNavController()
+                            val navBackStackEntry by navController.currentBackStackEntryAsState()
+                            val currentNavRoute = navBackStackEntry?.destination?.route.orEmpty()
+                            val globalAudioState by app.audiobookController.uiState.collectAsState()
+                            val showSecondaryRouteAudioBar = globalAudioState.hasActiveBook &&
+                                currentNavRoute.isNotBlank() &&
+                                currentNavRoute != Routes.HOME &&
+                                currentNavRoute != Routes.ONBOARDING &&
+                                !currentNavRoute.startsWith("reader")
+                            var prevLoggedRoute by remember { mutableStateOf("") }
+                            LaunchedEffect(currentNavRoute, showSecondaryRouteAudioBar) {
+                                if (currentNavRoute.isNotBlank() && currentNavRoute != prevLoggedRoute) {
+                                    com.omnitrack.app.util.DebugBreadcrumbLog.record(
+                                        category = "NAV",
+                                        screen = currentNavRoute.substringBefore('?').substringBefore('/'),
+                                        action = "route_change",
+                                        before = prevLoggedRoute.substringBefore('?').substringBefore('/'),
+                                        after = currentNavRoute.substringBefore('?').substringBefore('/'),
+                                        detail = "audioDock=$showSecondaryRouteAudioBar"
                                     )
-                            ) {
-                                OmniTrackNavigation(
-                                    navController = navController,
-                                    repository = app.repository,
-                                    startDestination = startDest
+                                    prevLoggedRoute = currentNavRoute
+                                }
+                            }
+                            Box(modifier = Modifier.fillMaxSize().background(AmoledBlack)) {
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    com.omnitrack.app.ui.components.GlobalSyncBanner(
+                                        activeTasks = visibleSyncTasks,
+                                        visibleOverride = showSyncBanner,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (showSyncBanner) Modifier.consumeWindowInsets(WindowInsets.statusBars)
+                                                else Modifier
+                                            )
+                                            .then(
+                                                if (showSecondaryRouteAudioBar) Modifier.consumeWindowInsets(WindowInsets.navigationBars)
+                                                else Modifier
+                                            )
+                                    ) {
+                                        OmniTrackNavigation(
+                                            navController = navController,
+                                            repository = app.repository,
+                                            startDestination = startDest
+                                        )
+                                    }
+                                    if (showSecondaryRouteAudioBar) {
+                                        val hasLinkedBookTarget = !globalAudioState.epubUri.isNullOrBlank() ||
+                                            (globalAudioState.mediaId ?: 0L) > 0L
+                                        com.omnitrack.app.ui.screens.audiobook.AudiobookGlobalMiniBar(
+                                            state = globalAudioState,
+                                            settings = audiobookSettings,
+                                            onTogglePlayPause = { app.audiobookController.togglePlayPause() },
+                                            onSkipBack = { app.audiobookController.skipBack() },
+                                            onOpenFullPlayer = { app.audiobookController.openGlobalFullPlayer() },
+                                            onOpenEbook = if (hasLinkedBookTarget) {
+                                                {
+                                                    val directUri = globalAudioState.epubUri?.takeIf { it.isNotBlank() }
+                                                    val mId = globalAudioState.mediaId ?: -1L
+                                                    if (directUri != null) {
+                                                        navController.navigate(Routes.reader(directUri, mId)) { launchSingleTop = true }
+                                                    } else if (mId > 0L) {
+                                                        navController.navigate(Routes.detail(mId)) { launchSingleTop = true }
+                                                    }
+                                                }
+                                            } else null,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .navigationBarsPadding()
+                                        )
+                                    }
+                                }
+                                com.omnitrack.app.ui.screens.audiobook.AudiobookGlobalFullPlayerOverlay(
+                                    visible = showGlobalAudiobookPlayer,
+                                    onDismiss = { app.audiobookController.dismissGlobalFullPlayer() },
+                                    onOpenEbook = { epubUri, targetMediaId ->
+                                        val curRoute = navController.currentDestination?.route.orEmpty()
+                                        if (!curRoute.startsWith("reader")) {
+                                            navController.navigate(
+                                                com.omnitrack.app.ui.navigation.Routes.reader(epubUri, targetMediaId)
+                                            ) { launchSingleTop = true }
+                                        }
+                                    },
+                                    onOpenMediaDetails = { targetMediaId ->
+                                        navController.navigate(
+                                            com.omnitrack.app.ui.navigation.Routes.detail(targetMediaId)
+                                        ) { launchSingleTop = true }
+                                    }
                                 )
                             }
                         }
+                        com.omnitrack.app.ui.components.OmniStartupSplashOverlay(
+                            homeReady = startDest != null,
+                            splashAccentHex = themeSettings.splashAccentHex
+                        )
                     }
                 }
             }
         }
 
-        val contentView = findViewById<View>(android.R.id.content)
-        val markStartupReady = {
-            if (startupReady.compareAndSet(false, true)) {
-                contentView?.post { contentView.invalidate() }
-            }
-        }
+        // Fast non-blocking startup: resolve start route without waiting on image decodes,
+        // 7 DataStore flows, or a 550ms OnPreDrawListener black-screen gate.
         lifecycleScope.launch(Dispatchers.IO) {
-            var computedStart = Routes.HOME
-            withTimeoutOrNull(550L) {
-                coroutineScope {
-                    launch { runCatching { app.preferenceManager.themeSettings.firstOrNull() } }
-                    launch { runCatching { app.preferenceManager.homeHeroSettings.firstOrNull() } }
-                    launch { runCatching { app.preferenceManager.presentationSettings.firstOrNull() } }
-                    launch { runCatching { app.preferenceManager.homeRowOrder.firstOrNull() } }
-                    launch { runCatching { app.preferenceManager.performanceSettings.firstOrNull() } }
-                    launch {
-                        runCatching {
-                            val (heroBanner, heroLogo) = app.preferenceManager.loadLastHeroSnapshot()
-                            val loader = coil3.SingletonImageLoader.get(applicationContext)
-                            val (targetW, targetH) = com.omnitrack.app.ui.components.computeHeroBannerBoundsPx(applicationContext)
-                            if (heroBanner.isNotBlank()) {
-                                val model = com.omnitrack.app.data.artwork.ArtworkModelResolver.toHeroBackdropModel(heroBanner) ?: heroBanner
-                                loader.execute(
-                                    com.omnitrack.app.ui.components.buildBoundedArtworkRequest(
-                                        context = applicationContext,
-                                        model = model,
-                                        widthPx = targetW,
-                                        heightPx = targetH,
-                                        scale = coil3.size.Scale.FILL,
-                                        allowHardware = true,
-                                        crossfade = false,
-                                        memoryCacheKey = "hero_slide_0:$heroBanner"
-                                    )
-                                )
-                            }
-                            if (heroLogo.isNotBlank()) {
-                                val logoW = (targetW * 0.72f).toInt().coerceIn(320, 1080)
-                                val logoH = (110f * resources.displayMetrics.density).toInt().coerceIn(120, 360)
-                                loader.execute(
-                                    com.omnitrack.app.ui.components.buildBoundedArtworkRequest(
-                                        context = applicationContext,
-                                        model = heroLogo,
-                                        widthPx = logoW,
-                                        heightPx = logoH,
-                                        scale = coil3.size.Scale.FIT,
-                                        allowHardware = true,
-                                        crossfade = false
-                                    )
-                                )
-                            }
-                        }
+            val fastPrefs = applicationContext.getSharedPreferences("omnitrack_boot_fast", MODE_PRIVATE)
+            val fastOnboarded = fastPrefs.getBoolean("onboarded", false)
+            if (fastOnboarded && startDestinationState.value == null) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (startDestinationState.value == null) {
+                        startDestinationState.value = Routes.HOME
                     }
-                    val onboardingCheck = launch {
-                        runCatching {
-                            val completed = app.preferenceManager.hasCompletedOnboarding.firstOrNull() ?: false
-                            val summaries = app.repository.getAllMediaSummaries().firstOrNull().orEmpty()
-                            app.preferenceManager.ensureDefaultThemeInitialized(
-                                isExistingInstall = completed || summaries.isNotEmpty()
-                            )
-                            app.preferenceManager.themeSettings.firstOrNull()
-                            if (summaries.isNotEmpty()) {
-                                PreferenceManager.cachedStartupSummaries = summaries
-                            }
-                            computedStart = if (!completed && summaries.isEmpty()) {
-                                Routes.ONBOARDING
-                            } else {
-                                if (!completed && summaries.isNotEmpty()) {
-                                    app.preferenceManager.setHasCompletedOnboarding(true)
-                                }
-                                Routes.HOME
-                            }
-                        }
-                    }
-                    onboardingCheck.join()
                 }
             }
-            withContext(Dispatchers.Main.immediate) {
-                if (startDestinationState.value == null) {
-                    startDestinationState.value = computedStart
+
+            // Warm cover glow palettes, custom reader fonts, and last hero snapshot in parallel
+            launch { runCatching { com.omnitrack.app.ui.components.CoverGlowCache.awaitHydrated(applicationContext) } }
+            launch {
+                runCatching {
+                    val readerTheme = app.preferenceManager.readerThemeSettings.firstOrNull()
+                    com.omnitrack.app.data.reader.CustomFontFolderLoader.loadCustomFontsFromFolder(
+                        applicationContext,
+                        readerTheme?.customFontFolderUri,
+                        readerTheme?.hiddenCustomFontFamilies.orEmpty()
+                    )
                 }
-                markStartupReady()
+            }
+            launch {
+                runCatching {
+                    val (heroBanner, heroLogo) = app.preferenceManager.loadLastHeroSnapshot()
+                    val useHardware = PreferenceManager.cachedPerformanceSettings.hardwareBitmaps
+                    val loader = coil3.SingletonImageLoader.get(applicationContext)
+                    val (targetW, targetH) = com.omnitrack.app.ui.components.computeHeroBannerBoundsPx(applicationContext)
+                    if (heroBanner.isNotBlank()) {
+                        val model = com.omnitrack.app.data.artwork.ArtworkModelResolver.toHeroBackdropModel(heroBanner) ?: heroBanner
+                        loader.enqueue(
+                            com.omnitrack.app.ui.components.buildBoundedArtworkRequest(
+                                context = applicationContext,
+                                model = model,
+                                widthPx = targetW,
+                                heightPx = targetH,
+                                scale = coil3.size.Scale.FILL,
+                                allowHardware = useHardware,
+                                crossfade = false,
+                                memoryCacheKey = "hero_slide_0:$heroBanner"
+                            )
+                        )
+                        com.omnitrack.app.ui.components.prefetchBackdropFocus(applicationContext, model, heroBanner)
+                    }
+                    if (heroLogo.isNotBlank()) {
+                        val logoW = 720
+                        val logoH = (58f * resources.displayMetrics.density + 0.5f).toInt().coerceIn(120, 360)
+                        loader.enqueue(
+                            com.omnitrack.app.ui.components.buildBoundedArtworkRequest(
+                                context = applicationContext,
+                                model = heroLogo,
+                                widthPx = logoW,
+                                heightPx = logoH,
+                                scale = coil3.size.Scale.FIT,
+                                allowHardware = useHardware,
+                                crossfade = false,
+                                memoryCacheKey = "hero_logo_0:$heroLogo"
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Confirm onboarding status & hydrate startup summaries quietly off the main thread
+            var computedStart = Routes.HOME
+            runCatching {
+                val completed = app.preferenceManager.hasCompletedOnboarding.firstOrNull() ?: fastOnboarded
+                val summaries = app.repository.getAllMediaSummaries().firstOrNull().orEmpty()
+                val isExisting = completed || summaries.isNotEmpty()
+                app.preferenceManager.ensureDefaultThemeInitialized(isExistingInstall = isExisting)
+                if (summaries.isNotEmpty()) {
+                    PreferenceManager.cachedStartupSummaries = summaries
+                }
+                if (isExisting) {
+                    if (!fastOnboarded) fastPrefs.edit().putBoolean("onboarded", true).apply()
+                    if (!completed) app.preferenceManager.setHasCompletedOnboarding(true)
+                    computedStart = Routes.HOME
+                } else {
+                    computedStart = Routes.ONBOARDING
+                }
+            }
+            if (startDestinationState.value == null) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (startDestinationState.value == null) {
+                        startDestinationState.value = computedStart
+                    }
+                }
+            }
+
+            // Quietly pre-cache any missing library covers 6 seconds after cold start (instant <3ms
+            // no-op when already cached; respects user's Auto-Cache Library Covers toggle).
+            kotlinx.coroutines.delay(6_000L)
+            val perfPrefs = runCatching { app.preferenceManager.performanceSettings.firstOrNull() }.getOrNull()
+                ?: PreferenceManager.cachedPerformanceSettings
+            if (perfPrefs.autoPreCacheLibraryCovers) {
+                com.omnitrack.app.data.cache.LibraryCoverPreCacheManager.startPreCache(
+                    app = app,
+                    retryFailedOnly = false,
+                    showCompletionToast = false
+                )
             }
         }
-        contentView?.postDelayed({
-            if (startDestinationState.value == null) {
-                startDestinationState.value = Routes.HOME
-            }
-            markStartupReady()
-        }, 550L)
-        contentView?.viewTreeObserver?.addOnPreDrawListener(
-            object : ViewTreeObserver.OnPreDrawListener {
-                override fun onPreDraw(): Boolean {
-                    return if (startupReady.get()) {
-                        if (contentView.viewTreeObserver.isAlive) {
-                            contentView.viewTreeObserver.removeOnPreDrawListener(this)
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                }
-            }
-        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -285,49 +430,31 @@ class MainActivity : ComponentActivity() {
     private fun handleAuthDeepLink(data: Uri?, app: OmniTrackApplication) {
         if (data == null) return
         val scheme = data.scheme?.lowercase() ?: return
-        val host = data.host?.lowercase() ?: ""
-        val isAllowedCallback = scheme == "omnitrack" || (scheme == "app.mihon" && host == "comick-auth")
-        if (!isAllowedCallback) return
-
-        val uriStr = data.toString().lowercase()
-        val service: String = when {
-            host.endsWith("-auth") -> host.removeSuffix("-auth")
-            host == "auth" || host == "oauth" -> data.pathSegments.firstOrNull()?.lowercase() ?: ""
-            uriStr.contains("anilist") -> "anilist"
-            uriStr.contains("simkl") -> "simkl"
-            uriStr.contains("bangumi") || uriStr.contains("bgm") -> "bangumi"
-            uriStr.contains("comick") -> "comick"
-            uriStr.contains("myanimelist") || uriStr.contains("mal") -> "mal"
-            uriStr.contains("trakt") -> "trakt"
-            uriStr.contains("vndb") -> "vndb"
-            uriStr.contains("tmdb") -> "tmdb"
-            else -> ""
-        }
-
-        if (service.isBlank()) return
-        if (service == "mdblist-done") return
+        val normalizedService = com.omnitrack.app.data.sync.OAuthCallbackPolicy.resolveService(
+            scheme = scheme,
+            host = data.host,
+            firstPathSegment = data.pathSegments.firstOrNull()
+        ) ?: return
+        val service = normalizedService
         val tokenManager = app.trackerTokenManager
-        val normalizedService = when (service) {
-            "myanimelist" -> "mal"
-            "bgm" -> "bangumi"
-            else -> service
-        }
         val effectiveRedirectUri = "omnitrack://auth/$normalizedService"
 
         var token: String? = null
         var fragmentRefresh: String? = null
+        var fragmentState: String? = null
         val fragment = data.fragment
         if (!fragment.isNullOrBlank()) {
             val params = fragment.split("&").associate {
-                val parts = it.split("=")
-                if (parts.size == 2) parts[0] to parts[1] else parts[0] to ""
+                val parts = it.split("=", limit = 2)
+                if (parts.size == 2) parts[0] to Uri.decode(parts[1]) else parts[0] to ""
             }
             token = params["access_token"]
             fragmentRefresh = params["refresh_token"]
+            fragmentState = params["state"]
         }
 
         val code = data.getQueryParameter("code")
-        val oauthState = data.getQueryParameter("state")
+        val oauthState = fragmentState?.takeIf { it.isNotBlank() } ?: data.getQueryParameter("state")
         val tmdbRequestToken = data.getQueryParameter("request_token")
         val tmdbApproved = data.getQueryParameter("approved")
         val queryRefresh = data.getQueryParameter("refresh_token")
@@ -366,15 +493,16 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
 
-            // OAuth2 CSRF state verification for authorization-code redirects
-            val authCodeServices = setOf("mal", "myanimelist", "trakt", "bangumi", "bgm", "comick", "mdblist")
-            if (!code.isNullOrBlank() && service in authCodeServices) {
+            // Service-bound fail-closed OAuth2 CSRF verification for ALL credential callbacks
+            // (both authorization-code exchanges and token-only implicit redirects like AniList).
+            val hasCredentialPayload = !code.isNullOrBlank() || !token.isNullOrBlank()
+            if (hasCredentialPayload && service in com.omnitrack.app.data.sync.OAuthCallbackPolicy.STATE_REQUIRED_SERVICES) {
                 val expectedState = TrackerAccountVerifier.pendingOAuthState?.takeIf { it.isNotBlank() }
                     ?: tokenManager.getOAuthState()
                 TrackerAccountVerifier.pendingOAuthState = null
                 tokenManager.saveOAuthState(null)
-                if (!expectedState.isNullOrBlank() && oauthState != expectedState) {
-                    AppLogger.w("OAuth", "Rejected callback for $service: state mismatch")
+                if (!com.omnitrack.app.data.sync.OAuthCallbackPolicy.isValidBoundOAuthState(expectedState, service, oauthState)) {
+                    AppLogger.w("OAuth", "Rejected callback for $service: missing, mismatched, or cross-service state")
                     launch(Dispatchers.Main) {
                         Toast.makeText(this@MainActivity, "OAuth verification failed — please sign in again", Toast.LENGTH_LONG).show()
                     }
@@ -382,7 +510,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val client = OkHttpClient()
+            val client = OkHttpClient.Builder()
+                .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                .writeTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
             var finalAccessToken: String? = token
             var finalRefreshToken: String? = fragmentRefresh ?: queryRefresh
 

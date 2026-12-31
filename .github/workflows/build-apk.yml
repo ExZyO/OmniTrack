@@ -7,17 +7,123 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release Tag (optional, e.g. v1.1.0)'
+        description: 'Release Tag (optional, e.g. v1.2.0)'
         required: false
         type: string
+      record_screenshots:
+        description: 'Re-record Roborazzi visual screenshot baselines and upload as artifact'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build & Release OmniTrack APK
+  test:
+    name: JVM Unit Tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Gradle build outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/build-cache-1
+            .gradle/configuration-cache
+          key: gradle-build-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle.properties') }}-${{ github.sha }}
+          restore-keys: |
+            gradle-build-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle.properties') }}-
+            gradle-build-
+
+      - name: Grant Execute Permission for Gradlew
+        run: chmod +x gradlew
+
+      - name: Run JVM Unit & App-Wide Guardrail Tests
+        run: ./gradlew testDebugUnitTest -PexcludeVisualUiTests=true --max-workers=2 --stacktrace
+
+  visual-ui-tests:
+    name: Visual & Layout Checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Gradle build outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/build-cache-1
+            .gradle/configuration-cache
+          key: gradle-build-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle.properties') }}-${{ github.sha }}
+          restore-keys: |
+            gradle-build-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle.properties') }}-
+            gradle-build-
+
+      - name: Grant Execute Permission for Gradlew
+        run: chmod +x gradlew
+
+      - name: Run Live Layout, Overlap & Back-Gesture Tests + Visual Screenshots
+        run: |
+          shopt -s nullglob
+          GOLDENS=(app/src/test/screenshots/*.png)
+          if [ "${{ github.event.inputs.record_screenshots }}" = "true" ] || [ ${#GOLDENS[@]} -eq 0 ]; then
+            echo "Running Wave 1 UI tests & recording baseline screenshots..."
+            ./gradlew recordRoborazziDebug --tests "com.omnitrack.app.ui.Wave*VisualTest" --max-workers=2 --stacktrace
+          else
+            echo "Running Wave 1 UI tests & verifying ${#GOLDENS[@]} visual baselines..."
+            ./gradlew verifyRoborazziDebug --tests "com.omnitrack.app.ui.Wave*VisualTest" --max-workers=2 --stacktrace
+          fi
+
+      - name: Upload Visual Screenshots & Diffs Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omnitrack-visual-screenshots-${{ github.run_number }}
+          path: |
+            app/src/test/screenshots/*.png
+            app/build/outputs/roborazzi/**
+          if-no-files-found: ignore
+
+  build:
+    name: Build & Release OmniTrack APKs
+    needs: [test, visual-ui-tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout Code
@@ -34,6 +140,17 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Gradle build outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/build-cache-1
+            .gradle/configuration-cache
+          key: gradle-build-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle.properties') }}-${{ github.sha }}
+          restore-keys: |
+            gradle-build-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle.properties') }}-
+            gradle-build-
+
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
@@ -46,7 +163,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${{ github.ref_name }}"
           else
-            TAG="v1.1.7"
+            TAG="v1.2.0"
           fi
           VERSION_NAME="${TAG#v}"
           echo "tag=$TAG" >> $GITHUB_OUTPUT
@@ -64,9 +181,12 @@ jobs:
             exit 1
           fi
 
-      - name: Build Release APK
+      - name: Build Joint Release APK (arm64-v8a + armeabi-v7a)
         run: |
-          ./gradlew assembleRelease -PversionCode=${{ github.run_number }} -PversionName=${{ steps.release_info.outputs.version_name }} --max-workers=2 --stacktrace
+          mkdir -p release-output
+          ./gradlew assembleRelease -PabiMode=joint -PversionCode=${{ github.run_number }} -PversionName=${{ steps.release_info.outputs.version_name }} --max-workers=2 --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk "release-output/OmniTrack-${{ steps.release_info.outputs.tag }}.apk"
+          ./gradlew --stop
         env:
           KEYSTORE_FILE: ${{ runner.temp }}/release.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -83,44 +203,141 @@ jobs:
           COMICK_CLIENT_ID: ${{ secrets.COMICK_CLIENT_ID }}
           MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
 
-      - name: Prepare Release Artifact & Notes
+      - name: Build Separate Release APKs (arm64-v8a & armeabi-v7a)
         run: |
-          mkdir -p release-output
-          cp app/build/outputs/apk/release/app-release.apk release-output/OmniTrack-${{ steps.release_info.outputs.tag }}.apk
-          unzip -l release-output/OmniTrack-${{ steps.release_info.outputs.tag }}.apk | grep "assets/dexopt/baseline.prof" || (echo "ERROR: baseline.prof missing from release APK!" && exit 1)
-          RELEASE_SHA256=$(sha256sum "release-output/OmniTrack-${{ steps.release_info.outputs.tag }}.apk" | awk '{print $1}')
-          if [ -s RELEASE_NOTES.md ]; then
-            cp RELEASE_NOTES.md release-output/notes.md
-          else
-            COMMIT_BODY="$(git log -1 --pretty=%b | sed -e '/./,$!d')"
-            if [ -n "$COMMIT_BODY" ]; then
-              printf '%s\n' "$COMMIT_BODY" > release-output/notes.md
-            else
-              printf 'OmniTrack Public release.\n' > release-output/notes.md
-            fi
-          fi
-          python3 - "${{ steps.release_info.outputs.tag }}" "${{ github.run_number }}" "$RELEASE_SHA256" <<'PYEOF'
-          import json, sys
-          tag, run_num, sha = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-          with open("release-output/notes.md", "r", encoding="utf-8") as f:
-              notes = f.read().strip()
-          data = {
+          ./gradlew assembleRelease -PabiMode=split -PversionCode=${{ github.run_number }} -PversionName=${{ steps.release_info.outputs.version_name }} --max-workers=2 --stacktrace
+          ls -la app/build/outputs/apk/release/
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "release-output/OmniTrack-${{ steps.release_info.outputs.tag }}-arm64-v8a.apk"
+          cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "release-output/OmniTrack-${{ steps.release_info.outputs.tag }}-armeabi-v7a.apk"
+          ./gradlew --stop
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          ANILIST_CLIENT_ID: ${{ secrets.ANILIST_CLIENT_ID }}
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          MAL_CLIENT_ID: ${{ secrets.MAL_CLIENT_ID }}
+          SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+          SIMKL_CLIENT_SECRET: ${{ secrets.SIMKL_CLIENT_SECRET }}
+          BANGUMI_CLIENT_ID: ${{ secrets.BANGUMI_CLIENT_ID }}
+          BANGUMI_CLIENT_SECRET: ${{ secrets.BANGUMI_CLIENT_SECRET }}
+          COMICK_CLIENT_ID: ${{ secrets.COMICK_CLIENT_ID }}
+          MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+
+      - name: Build Separate Debug APKs (arm64-v8a & armeabi-v7a)
+        run: |
+          ./gradlew assembleDebug -PabiMode=split -PversionCode=${{ github.run_number }} -PversionName=${{ steps.release_info.outputs.version_name }} --max-workers=2 --stacktrace
+          ls -la app/build/outputs/apk/debug/
+          cp app/build/outputs/apk/debug/app-arm64-v8a-debug.apk "release-output/OmniTrack-${{ steps.release_info.outputs.tag }}-arm64-v8a-debug.apk"
+          cp app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk "release-output/OmniTrack-${{ steps.release_info.outputs.tag }}-armeabi-v7a-debug.apk"
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          ANILIST_CLIENT_ID: ${{ secrets.ANILIST_CLIENT_ID }}
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          MAL_CLIENT_ID: ${{ secrets.MAL_CLIENT_ID }}
+          SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+          SIMKL_CLIENT_SECRET: ${{ secrets.SIMKL_CLIENT_SECRET }}
+          BANGUMI_CLIENT_ID: ${{ secrets.BANGUMI_CLIENT_ID }}
+          BANGUMI_CLIENT_SECRET: ${{ secrets.BANGUMI_CLIENT_SECRET }}
+          COMICK_CLIENT_ID: ${{ secrets.COMICK_CLIENT_ID }}
+          MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+
+      - name: Verify APKs, ABIs, Startup Profile & Generate Notes
+        run: |
+          python3 - "${{ steps.release_info.outputs.tag }}" "${{ github.run_number }}" <<'PYEOF'
+          import hashlib, json, os, sys, zipfile
+
+          tag, run_num = sys.argv[1], int(sys.argv[2])
+          out_dir = "release-output"
+          expected = [
+              (f"OmniTrack-{tag}.apk", {"arm64-v8a", "armeabi-v7a"}, True),
+              (f"OmniTrack-{tag}-arm64-v8a.apk", {"arm64-v8a"}, True),
+              (f"OmniTrack-{tag}-armeabi-v7a.apk", {"armeabi-v7a"}, True),
+              (f"OmniTrack-{tag}-arm64-v8a-debug.apk", {"arm64-v8a"}, False),
+              (f"OmniTrack-{tag}-armeabi-v7a-debug.apk", {"armeabi-v7a"}, False),
+          ]
+          hashes = {}
+          sizes = {}
+          for name, want_abis, need_prof in expected:
+              path = os.path.join(out_dir, name)
+              if not os.path.isfile(path):
+                  raise SystemExit(f"ERROR: Missing expected APK: {path}")
+              with zipfile.ZipFile(path) as zf:
+                  names = zf.namelist()
+                  abis = {n.split("/")[1] for n in names if n.startswith("lib/") and n.count("/") >= 2}
+                  if abis != want_abis:
+                      raise SystemExit(f"ERROR: {name} ABIs mismatch: got {sorted(abis)}, expected {sorted(want_abis)}")
+                  if need_prof and "assets/dexopt/baseline.prof" not in names:
+                      raise SystemExit(f"ERROR: baseline.prof missing from {name}")
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              hashes[name] = h.hexdigest()
+              sizes[name] = os.path.getsize(path)
+              print(f"OK {name}: abis={sorted(abis)} size={sizes[name]} sha256={hashes[name]}")
+
+          with open("RELEASE_NOTES.md", "r", encoding="utf-8") as f:
+              notes_body = f.read().strip()
+
+          joint = f"OmniTrack-{tag}.apk"
+          arm64 = f"OmniTrack-{tag}-arm64-v8a.apk"
+          armv7 = f"OmniTrack-{tag}-armeabi-v7a.apk"
+          arm64_dbg = f"OmniTrack-{tag}-arm64-v8a-debug.apk"
+          armv7_dbg = f"OmniTrack-{tag}-armeabi-v7a-debug.apk"
+          base_url = f"https://github.com/ExZyO/OmniTrack/releases/download/{tag}"
+
+          version_data = {
               "version": tag,
               "versionCode": run_num,
-              "apkUrl": f"https://github.com/ExZyO/OmniTrack/releases/download/{tag}/OmniTrack-{tag}.apk",
-              "apkSha256": sha,
-              "releaseNotes": notes,
+              "apkUrl": f"{base_url}/{joint}",
+              "apkSha256": hashes[joint],
+              "arm64ApkUrl": f"{base_url}/{arm64}",
+              "arm64ApkSha256": hashes[arm64],
+              "armv7ApkUrl": f"{base_url}/{armv7}",
+              "armv7ApkSha256": hashes[armv7],
+              "arm64DebugApkUrl": f"{base_url}/{arm64_dbg}",
+              "arm64DebugApkSha256": hashes[arm64_dbg],
+              "armv7DebugApkUrl": f"{base_url}/{armv7_dbg}",
+              "armv7DebugApkSha256": hashes[armv7_dbg],
+              "releaseNotes": notes_body,
           }
-          with open("release-output/version.json", "w", encoding="utf-8") as f:
-              json.dump(data, f, indent=2)
+          with open(os.path.join(out_dir, "version.json"), "w", encoding="utf-8") as f:
+              json.dump(version_data, f, indent=2)
               f.write("\n")
+
+          def mb(n):
+              return f"{sizes[n] / (1024 * 1024):.1f} MB"
+
+          footer = (
+              "\n\n### Downloads\n"
+              f"- **Joint Release (arm64-v8a + armeabi-v7a):** `{joint}` ({mb(joint)})\n"
+              f"- **arm64-v8a Release (most modern phones):** `{arm64}` ({mb(arm64)})\n"
+              f"- **armeabi-v7a Release (older 32-bit phones):** `{armv7}` ({mb(armv7)})\n"
+              f"- **arm64-v8a Debug:** `{arm64_dbg}` ({mb(arm64_dbg)})\n"
+              f"- **armeabi-v7a Debug:** `{armv7_dbg}` ({mb(armv7_dbg)})\n"
+              "\n### Checksums (SHA-256)\n"
+              f"- `{joint}`: `{hashes[joint]}`\n"
+              f"- `{arm64}`: `{hashes[arm64]}`\n"
+              f"- `{armv7}`: `{hashes[armv7]}`\n"
+              f"- `{arm64_dbg}`: `{hashes[arm64_dbg]}`\n"
+              f"- `{armv7_dbg}`: `{hashes[armv7_dbg]}`\n"
+          )
+          with open(os.path.join(out_dir, "notes.md"), "w", encoding="utf-8") as f:
+              f.write(notes_body + footer)
           PYEOF
 
-      - name: Upload APK Artifact
+      - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: OmniTrack-${{ steps.release_info.outputs.tag }}
-          path: release-output/OmniTrack-${{ steps.release_info.outputs.tag }}.apk
+          name: OmniTrack-${{ steps.release_info.outputs.tag }}-APKs
+          path: release-output/*.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -130,6 +347,10 @@ jobs:
           name: OmniTrack ${{ steps.release_info.outputs.tag }}
           files: |
             release-output/OmniTrack-${{ steps.release_info.outputs.tag }}.apk
+            release-output/OmniTrack-${{ steps.release_info.outputs.tag }}-arm64-v8a.apk
+            release-output/OmniTrack-${{ steps.release_info.outputs.tag }}-armeabi-v7a.apk
+            release-output/OmniTrack-${{ steps.release_info.outputs.tag }}-arm64-v8a-debug.apk
+            release-output/OmniTrack-${{ steps.release_info.outputs.tag }}-armeabi-v7a-debug.apk
             release-output/version.json
           body_path: release-output/notes.md
           draft: false

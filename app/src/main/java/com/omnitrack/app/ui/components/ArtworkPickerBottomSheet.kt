@@ -83,6 +83,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -183,6 +184,7 @@ fun ArtworkPickerBottomSheet(
     englishTitle: String? = null,
     steamAppId: Long? = null,
     openLibraryId: String? = null,
+    hardcoverId: String? = null,
     bookAuthor: String? = null,
     initialCandidates: List<ArtworkCandidate> = emptyList(),
     initialExcludedSources: Set<String> = emptySet(),
@@ -270,6 +272,7 @@ fun ArtworkPickerBottomSheet(
                     englishTitle = englishTitle,
                     steamAppId = steamAppId,
                     openLibraryId = openLibraryId,
+                    hardcoverId = hardcoverId,
                     bookAuthor = bookAuthor,
                     initialCandidates = initialCandidates,
                     onPartialResults = { partial ->
@@ -613,7 +616,7 @@ fun ArtworkPickerBottomSheet(
                                 ) {
                                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp), tint = TextSecondary)
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Reset Auto", fontSize = 12.sp, color = TextSecondary)
+                                    Text("Reset Default", fontSize = 12.sp, color = TextSecondary)
                                 }
 
                                 OutlinedButton(
@@ -1054,6 +1057,7 @@ fun ArtworkPickerBottomSheet(
                                                 }
                                         ) {
                                             if (framingPreviewModel != null) {
+                                                key(framingPreviewModel) {
                                                 AsyncImage(
                                                     model = framingPreviewModel,
                                                     contentDescription = "Banner Framing Preview",
@@ -1071,6 +1075,7 @@ fun ArtworkPickerBottomSheet(
                                                             translationY = -fy * size.height * (effZoom - 1f) * 0.5f
                                                         }
                                                 )
+                                                }
                                             }
                                             // Bottom safe-zone fade hint matching real Hero vignette
                                             Box(

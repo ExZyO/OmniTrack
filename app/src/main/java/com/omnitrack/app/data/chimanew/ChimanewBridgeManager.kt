@@ -17,6 +17,8 @@ import java.io.File
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -51,7 +53,11 @@ data class ChimanewSyncReport(
     val syncedCategories: Int,
     val duplicateGroups: Int,
     val untrackedCount: Int,
-    val sourceLabel: String
+    val sourceLabel: String,
+    val autoImportedCount: Int = 0,
+    val totalInChimanew: Int = 0,
+    val duplicateSourcesMerged: Int = 0,
+    val dismissedCount: Int = 0
 )
 
 object ChimanewBridgeManager {
@@ -71,6 +77,9 @@ object ChimanewBridgeManager {
     private const val TRACKER_SIMKL = 101L
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    // Serializes live sync, .tachibk backup import, and live broadcast updates so concurrent
+    // writes never race or insert duplicate library entries.
+    private val syncMutex = Mutex()
 
     internal data class ParsedChimanewManga(
         val chimanewMangaId: Long,
@@ -82,7 +91,8 @@ object ChimanewBridgeManager {
         val totalChapters: Int,
         val categories: List<String>,
         val trackerIds: Map<Long, String>, // syncId -> remoteId string
-        val trackerTitles: List<String> = emptyList()
+        val trackerTitles: List<String> = emptyList(),
+        val genres: List<String> = emptyList()
     )
 
     private data class DecodedBackupTracking(
@@ -168,6 +178,7 @@ object ChimanewBridgeManager {
                 val readIdx = c.getColumnIndex("highest_chapter_read")
                 val totalIdx = c.getColumnIndex("total_chapters")
                 val catsIdx = c.getColumnIndex("categories")
+                val genresIdx = c.getColumnIndex("genres")
                 val malIdx = c.getColumnIndex("mal_id")
                 val alIdx = c.getColumnIndex("anilist_id")
                 val muIdx = c.getColumnIndex("mangaupdates_id")
@@ -192,6 +203,9 @@ object ChimanewBridgeManager {
                     val cats = if (catsIdx >= 0) {
                         c.getString(catsIdx).orEmpty().split("|").map { it.trim() }.filter { it.isNotEmpty() }
                     } else emptyList()
+                    val genres = if (genresIdx >= 0) {
+                        c.getString(genresIdx).orEmpty().split("|", ",").map { it.trim() }.filter { it.isNotEmpty() }
+                    } else emptyList()
 
                     parsed.add(
                         ParsedChimanewManga(
@@ -203,7 +217,8 @@ object ChimanewBridgeManager {
                             highestChapterRead = if (readIdx >= 0) c.getDouble(readIdx) else 0.0,
                             totalChapters = if (totalIdx >= 0) c.getInt(totalIdx) else 0,
                             categories = cats,
-                            trackerIds = trackers
+                            trackerIds = trackers,
+                            genres = genres
                         )
                     )
                 }
@@ -255,7 +270,12 @@ object ChimanewBridgeManager {
             nextProgress > 0.0 && item.status == TrackingStatus.PLAN_TO_TRACK -> TrackingStatus.IN_PROGRESS
             else -> item.status
         }
-        val nextChimanewId = item.chimanewMangaId ?: bestCopy.chimanewMangaId.takeIf { it > 0L }
+        val liveIdStillExists = item.chimanewMangaId != null && matches.any { it.chimanewMangaId == item.chimanewMangaId }
+        val nextChimanewId = if (liveIdStillExists) {
+            item.chimanewMangaId
+        } else {
+            bestCopy.chimanewMangaId.takeIf { it > 0L } ?: item.chimanewMangaId
+        }
         val changed = nextProgress != item.currentProgress ||
             nextTotal != item.totalProgress ||
             nextStatus != item.status ||
@@ -266,8 +286,7 @@ object ChimanewBridgeManager {
                 currentProgress = nextProgress,
                 totalProgress = nextTotal,
                 status = nextStatus,
-                chimanewMangaId = nextChimanewId,
-                lastUpdated = System.currentTimeMillis()
+                chimanewMangaId = nextChimanewId
             )
             repository.updateMedia(updated)
         }
@@ -301,25 +320,27 @@ object ChimanewBridgeManager {
         repository: MediaRepository,
         preferenceManager: PreferenceManager
     ): Result<ChimanewSyncReport> = withContext(Dispatchers.IO) {
-        com.omnitrack.app.data.sync.GlobalSyncStatusManager.start(
-            id = "chimanew_sync",
-            label = "Syncing Chimanew library"
-        )
-        try {
-            ExternalAppLauncher.findInstalledChimanewPackage(context)
-                ?: return@withContext Result.failure(IllegalStateException("Chimanew is not installed on this device"))
+        syncMutex.withLock {
+            com.omnitrack.app.data.sync.GlobalSyncStatusManager.start(
+                id = "chimanew_sync",
+                label = "Syncing Chimanew library"
+            )
+            try {
+                ExternalAppLauncher.findInstalledChimanewPackage(context)
+                    ?: return@withLock Result.failure(IllegalStateException("Chimanew is not installed on this device"))
 
-            val parsed = queryInstalledChimanewLibrary(context, forceRefresh = true)
-                ?: return@withContext Result.failure(
-                    IllegalStateException("Live bridge provider not active in this Chimanew build — use Import .tachibk Backup below")
-                )
+                val parsed = queryInstalledChimanewLibrary(context, forceRefresh = true)
+                    ?: return@withLock Result.failure(
+                        IllegalStateException("Live bridge provider not active in this Chimanew build — use Import .tachibk Backup below")
+                    )
 
-            val settings = preferenceManager.chimanewBridgeSettings.first()
-            val report = applyParsedLibrary(context, parsed, settings, repository, preferenceManager, "Live Bridge")
-            preferenceManager.updateChimanewBridgeSettings { it.copy(lastStartupError = null) }
-            Result.success(report)
-        } finally {
-            com.omnitrack.app.data.sync.GlobalSyncStatusManager.finish("chimanew_sync")
+                val settings = preferenceManager.chimanewBridgeSettings.first()
+                val report = applyParsedLibrary(context, parsed, settings, repository, preferenceManager, "Live Bridge")
+                preferenceManager.updateChimanewBridgeSettings { it.copy(lastStartupError = null) }
+                Result.success(report)
+            } finally {
+                com.omnitrack.app.data.sync.GlobalSyncStatusManager.finish("chimanew_sync")
+            }
         }
     }
 
@@ -332,32 +353,34 @@ object ChimanewBridgeManager {
         repository: MediaRepository,
         preferenceManager: PreferenceManager
     ): Result<ChimanewSyncReport> = withContext(Dispatchers.IO) {
-        com.omnitrack.app.data.sync.GlobalSyncStatusManager.start(
-            id = "chimanew_sync",
-            label = "Importing Chimanew backup"
-        )
-        try {
-            val rawBytes = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    val all = input.readBytes()
-                    if (all.size >= 2 && all[0] == 0x1f.toByte() && all[1] == 0x8b.toByte()) {
-                        GZIPInputStream(ByteArrayInputStream(all)).use { it.readBytes() }
-                    } else {
-                        all
+        syncMutex.withLock {
+            com.omnitrack.app.data.sync.GlobalSyncStatusManager.start(
+                id = "chimanew_sync",
+                label = "Importing Chimanew backup"
+            )
+            try {
+                val rawBytes = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val all = input.readBytes()
+                        if (all.size >= 2 && all[0] == 0x1f.toByte() && all[1] == 0x8b.toByte()) {
+                            GZIPInputStream(ByteArrayInputStream(all)).use { it.readBytes() }
+                        } else {
+                            all
+                        }
                     }
+                }.getOrNull() ?: return@withLock Result.failure(IllegalStateException("Could not read .tachibk file"))
+
+                val parsed = runCatching { decodeTachibkProtobuf(rawBytes) }.getOrDefault(emptyList())
+                if (parsed.isEmpty()) {
+                    return@withLock Result.failure(IllegalStateException("No favorite manga found in backup"))
                 }
-            }.getOrNull() ?: return@withContext Result.failure(IllegalStateException("Could not read .tachibk file"))
 
-            val parsed = runCatching { decodeTachibkProtobuf(rawBytes) }.getOrDefault(emptyList())
-            if (parsed.isEmpty()) {
-                return@withContext Result.failure(IllegalStateException("No favorite manga found in backup"))
+                val settings = preferenceManager.chimanewBridgeSettings.first()
+                val report = applyParsedLibrary(context, parsed, settings, repository, preferenceManager, ".tachibk backup")
+                Result.success(report)
+            } finally {
+                com.omnitrack.app.data.sync.GlobalSyncStatusManager.finish("chimanew_sync")
             }
-
-            val settings = preferenceManager.chimanewBridgeSettings.first()
-            val report = applyParsedLibrary(context, parsed, settings, repository, preferenceManager, ".tachibk backup")
-            Result.success(report)
-        } finally {
-            com.omnitrack.app.data.sync.GlobalSyncStatusManager.finish("chimanew_sync")
         }
     }
 
@@ -374,42 +397,74 @@ object ChimanewBridgeManager {
         repository: MediaRepository,
         preferenceManager: PreferenceManager
     ) = withContext(Dispatchers.IO) {
-        val settings = preferenceManager.chimanewBridgeSettings.first()
-        if (!settings.instantChapterSync) return@withContext
-        val allManga = repository.getAllMediaOnce().filter { it.mediaType == MediaType.MANGA }
-        val entry = ParsedChimanewManga(
-            chimanewMangaId = chimanewMangaId,
-            sourceId = 0L,
-            sourceName = "Chimanew",
-            title = title,
-            coverUrl = null,
-            highestChapterRead = chapterNumber,
-            totalChapters = 0,
-            categories = categories,
-            trackerIds = trackerIds
-        )
-        val matched = matchLibraryManga(entry, allManga) ?: return@withContext
-        val targetChapter = if (settings.keepHighestAcrossDuplicates) {
-            maxOf(matched.currentProgress, chapterNumber)
-        } else {
-            chapterNumber
-        }
-        val nextStatus = when {
-            targetChapter > 0.0 && matched.status == TrackingStatus.PLAN_TO_TRACK -> TrackingStatus.IN_PROGRESS
-            else -> matched.status
-        }
-        val updated = matched.copy(
-            currentProgress = targetChapter,
-            status = nextStatus,
-            chimanewMangaId = matched.chimanewMangaId ?: chimanewMangaId.takeIf { it > 0L },
-            startedAtMs = matched.startedAtMs ?: if (targetChapter > 0.0) System.currentTimeMillis() else null,
-            lastUpdated = System.currentTimeMillis()
-        )
-        if (updated != matched) {
-            repository.updateMedia(updated)
-        }
-        if (settings.syncMangaCategoriesOnly && categories.isNotEmpty() && matched.mediaType == MediaType.MANGA) {
-            syncMangaCategories(matched.id, categories, repository, preferenceManager)
+        if (!chapterNumber.isFinite() || chapterNumber < 0.0 || chapterNumber > 100_000.0) return@withContext
+        syncMutex.withLock {
+            val settings = preferenceManager.chimanewBridgeSettings.first()
+            if (!settings.instantChapterSync) return@withLock
+            val allManga = repository.getAllMediaOnce().filter { it.mediaType == MediaType.MANGA }
+            val entry = ParsedChimanewManga(
+                chimanewMangaId = chimanewMangaId,
+                sourceId = 0L,
+                sourceName = "Chimanew",
+                title = title,
+                coverUrl = null,
+                highestChapterRead = chapterNumber,
+                totalChapters = 0,
+                categories = categories,
+                trackerIds = trackerIds
+            )
+            val matched = matchLibraryManga(entry, allManga)
+            if (matched == null) {
+                if (settings.autoImportNewChimanewTitles && title.isNotBlank()) {
+                    val now = System.currentTimeMillis()
+                    val newId = repository.insertMedia(
+                        MediaItemEntity(
+                            title = title.trim(),
+                            coverUrl = "",
+                            mediaType = MediaType.MANGA,
+                            status = if (chapterNumber > 0.0) TrackingStatus.IN_PROGRESS else TrackingStatus.PLAN_TO_TRACK,
+                            currentProgress = chapterNumber.coerceAtLeast(0.0),
+                            chimanewMangaId = chimanewMangaId.takeIf { it > 0L },
+                            malId = trackerIds[TRACKER_MAL]?.toLongOrNull(),
+                            anilistId = trackerIds[TRACKER_ANILIST]?.toLongOrNull(),
+                            mangaUpdatesId = trackerIds[TRACKER_MANGAUPDATES]?.takeIf { it.isNotBlank() },
+                            bangumiId = trackerIds[TRACKER_BANGUMI]?.toLongOrNull(),
+                            kitsuId = trackerIds[TRACKER_KITSU]?.toLongOrNull(),
+                            simklId = trackerIds[TRACKER_SIMKL]?.toLongOrNull(),
+                            comickId = trackerIds[TRACKER_COMICK]?.takeIf { it.isNotBlank() },
+                            startedAtMs = if (chapterNumber > 0.0) now else null,
+                            lastUpdated = now
+                        )
+                    )
+                    if (categories.isNotEmpty() && newId > 0L) {
+                        syncMangaCategories(newId, categories, repository, preferenceManager)
+                    }
+                }
+                return@withLock
+            }
+            val targetChapter = if (settings.keepHighestAcrossDuplicates) {
+                maxOf(matched.currentProgress, chapterNumber)
+            } else {
+                chapterNumber
+            }
+            val nextStatus = when {
+                targetChapter > 0.0 && matched.status == TrackingStatus.PLAN_TO_TRACK -> TrackingStatus.IN_PROGRESS
+                else -> matched.status
+            }
+            val updated = matched.copy(
+                currentProgress = targetChapter,
+                status = nextStatus,
+                // Live broadcast reflects the active source the user just read in Chimanew (handles source migrations)
+                chimanewMangaId = chimanewMangaId.takeIf { it > 0L } ?: matched.chimanewMangaId,
+                startedAtMs = matched.startedAtMs ?: if (targetChapter > 0.0) System.currentTimeMillis() else null,
+                lastUpdated = System.currentTimeMillis()
+            )
+            if (updated != matched) {
+                repository.updateMedia(updated)
+            }
+            if (settings.syncMangaCategoriesOnly && categories.isNotEmpty() && matched.mediaType == MediaType.MANGA) {
+                syncMangaCategories(matched.id, categories, repository, preferenceManager)
+            }
         }
     }
 
@@ -423,14 +478,17 @@ object ChimanewBridgeManager {
     ): ChimanewSyncReport {
         val allManga = repository.getAllMediaOnce().filter { it.mediaType == MediaType.MANGA }
         val lookupIndex = MangaLookupIndex(allManga)
+        val allowNameFallback = settings.autoMatchByNameOnly
         val matchedGroups = LinkedHashMap<Long, MutableList<ParsedChimanewManga>>()
+        val unmatchedParsed = mutableListOf<ParsedChimanewManga>()
         val unmatched = mutableListOf<UntrackedChimanewEntry>()
 
         for (entry in parsed) {
-            val match = lookupIndex.match(entry)
+            val match = lookupIndex.match(entry, allowNameFallback = allowNameFallback)
             if (match != null) {
                 matchedGroups.getOrPut(match.id) { mutableListOf() }.add(entry)
             } else {
+                unmatchedParsed.add(entry)
                 unmatched.add(
                     UntrackedChimanewEntry(
                         chimanewMangaId = entry.chimanewMangaId,
@@ -485,15 +543,24 @@ object ChimanewBridgeManager {
                 .firstOrNull { it.chimanewMangaId > 0L }
                 ?.chimanewMangaId
 
+            val liveIdStillExists = live.chimanewMangaId != null && copies.any { it.chimanewMangaId == live.chimanewMangaId }
+            val nextChimanewId = if (liveIdStillExists) {
+                live.chimanewMangaId
+            } else {
+                defaultChimanewId ?: live.chimanewMangaId
+            }
             val maxChimanewTotal = copies.maxOfOrNull { it.totalChapters }?.takeIf { it > 0 }?.toDouble()
-            // Never overwrite OmniTrack personalNotes, userRating, or custom artwork!
+            val inferredOrigin = live.originCountry?.takeIf { it.isNotBlank() } ?: copies.firstNotNullOfOrNull { c ->
+                inferChimanewOriginCountry(c.title, c.sourceName, c.categories, c.genres, c.coverUrl)
+            }
+            // Never overwrite OmniTrack personalNotes, userRating, custom artwork, or History/Continue Tracking timestamp!
             val updated = live.copy(
                 currentProgress = nextProgress,
                 totalProgress = live.totalProgress?.takeIf { it > 0.0 } ?: maxChimanewTotal,
                 status = nextStatus,
-                chimanewMangaId = live.chimanewMangaId ?: defaultChimanewId,
-                startedAtMs = live.startedAtMs ?: if (nextProgress > 0.0) System.currentTimeMillis() else null,
-                lastUpdated = if (nextProgress > live.currentProgress) System.currentTimeMillis() else live.lastUpdated
+                chimanewMangaId = nextChimanewId,
+                originCountry = inferredOrigin,
+                startedAtMs = live.startedAtMs ?: if (nextProgress > 0.0) System.currentTimeMillis() else null
             )
             if (updated != live) {
                 repository.updateMedia(updated)
@@ -509,23 +576,197 @@ object ChimanewBridgeManager {
             }
         }
 
-        saveDuplicateMap(context, duplicateMap)
-        val dedupedUntracked = unmatched.distinctBy { LocalEpubScanner.normalizeMatchKey(it.title) }
-        saveUntrackedEntries(context, dedupedUntracked)
-
-        val summary = "Synced ${matchedGroups.size} manga ($updatedChapters chapters updated)"
-        preferenceManager.updateChimanewBridgeSettings {
-            it.copy(lastSyncedMs = System.currentTimeMillis(), lastSyncSummary = summary)
+        // Clear stale chimanewMangaId links on entries that were removed from Chimanew's library
+        // so "Open in Chimanew" never launches a dead ID (keeps the OmniTrack entry & progress safe).
+        // Guard against partial/truncated library reads: never mass-unlink when a read looks incomplete.
+        if (parsed.isNotEmpty()) {
+            val liveChimanewIds = parsed.mapNotNullTo(HashSet()) { it.chimanewMangaId.takeIf { id -> id > 0L } }
+            val currentlyLinked = allManga.filter { it.chimanewMangaId != null }
+            val candidatesToUnlink = currentlyLinked.filter { existing ->
+                val linkedId = existing.chimanewMangaId!!
+                existing.id !in matchedGroups && linkedId !in liveChimanewIds
+            }
+            val looksLikePartialRead = currentlyLinked.size >= 5 &&
+                candidatesToUnlink.size > (currentlyLinked.size / 2) &&
+                (matchedGroups.isEmpty() || parsed.size < currentlyLinked.size / 2)
+            if (looksLikePartialRead) {
+                com.omnitrack.app.util.AppLogger.w(
+                    "ChimanewBridge",
+                    "Skipped mass-unlinking ${candidatesToUnlink.size}/${currentlyLinked.size} manga links (parsed=${parsed.size} looks like a partial read)"
+                )
+            } else {
+                for (existing in candidatesToUnlink) {
+                    repository.updateMedia(existing.copy(chimanewMangaId = null))
+                }
+            }
         }
 
-        return ChimanewSyncReport(
+        val dismissedChimanewIds = runCatching { preferenceManager.dismissedChimanewMangaIds.first() }.getOrDefault(emptySet())
+        val dismissedCount = unmatched.count { entry ->
+            entry.chimanewMangaId > 0L && entry.chimanewMangaId in dismissedChimanewIds
+        }
+        val eligibleUnmatchedAll = unmatched.filter { entry ->
+            entry.chimanewMangaId <= 0L || entry.chimanewMangaId !in dismissedChimanewIds
+        }
+        var autoImportedCount = 0
+        var duplicateSourcesMerged = matchedGroups.values.sumOf { (it.size - 1).coerceAtLeast(0) }
+        val remainingUntracked = if (settings.autoImportNewChimanewTitles && unmatchedParsed.isNotEmpty()) {
+            val eligibleUnmatched = unmatchedParsed.filter { entry ->
+                entry.chimanewMangaId <= 0L || entry.chimanewMangaId !in dismissedChimanewIds
+            }
+            // Keep no-tracker manga in Unlinked for manual review unless user opted into name-only auto-matching.
+            val (toAutoImport, manualReviewList) = if (settings.autoMatchByNameOnly) {
+                eligibleUnmatched to emptyList()
+            } else {
+                eligibleUnmatched.partition { it.trackerIds.isNotEmpty() }
+            }
+            // Group by canonical tracker ID first (AniList / MAL / MU / BGM / Kitsu / ComicK / SIMKL)
+            // so 2 sources of the same manga using English vs Romaji titles merge cleanly into one entry.
+            val groupedNew = toAutoImport.groupBy { entry ->
+                val al = entry.trackerIds[TRACKER_ANILIST]?.trim().orEmpty()
+                val mal = entry.trackerIds[TRACKER_MAL]?.trim().orEmpty()
+                val mu = entry.trackerIds[TRACKER_MANGAUPDATES]?.trim().orEmpty()
+                val bgm = entry.trackerIds[TRACKER_BANGUMI]?.trim().orEmpty()
+                val kitsu = entry.trackerIds[TRACKER_KITSU]?.trim().orEmpty()
+                val comick = entry.trackerIds[TRACKER_COMICK]?.trim().orEmpty()
+                val simkl = entry.trackerIds[TRACKER_SIMKL]?.trim().orEmpty()
+                when {
+                    al.isNotEmpty() -> "AL:$al"
+                    mal.isNotEmpty() -> "MAL:$mal"
+                    mu.isNotEmpty() -> "MU:$mu"
+                    bgm.isNotEmpty() -> "BGM:$bgm"
+                    kitsu.isNotEmpty() -> "KITSU:$kitsu"
+                    comick.isNotEmpty() -> "CK:$comick"
+                    simkl.isNotEmpty() -> "SIMKL:$simkl"
+                    else -> "T:${LocalEpubScanner.normalizeMatchKey(entry.title).ifBlank { entry.title.trim().lowercase() }}"
+                }
+            }
+            val now = System.currentTimeMillis()
+            for ((normKey, groupCopies) in groupedNew) {
+                if (normKey.isBlank()) continue
+                if (groupCopies.size > 1) {
+                    duplicateSourcesMerged += (groupCopies.size - 1)
+                }
+                val bestCopy = groupCopies.maxByOrNull { it.highestChapterRead } ?: groupCopies.first()
+                val bestRead = if (settings.keepHighestAcrossDuplicates) {
+                    groupCopies.maxOfOrNull { it.highestChapterRead } ?: 0.0
+                } else {
+                    bestCopy.highestChapterRead
+                }
+                val bestTotal = groupCopies.maxOfOrNull { it.totalChapters }?.takeIf { it > 0 }?.toDouble()
+                val mergedTrackers = HashMap<Long, String>()
+                groupCopies.forEach { c ->
+                    c.trackerIds.forEach { (k, v) ->
+                        if (v.isNotBlank()) mergedTrackers.putIfAbsent(k, v)
+                    }
+                }
+                val bestCover = groupCopies.firstNotNullOfOrNull { it.coverUrl?.takeIf { u -> u.isNotBlank() } }.orEmpty()
+                val inferredOrigin = groupCopies.firstNotNullOfOrNull { c ->
+                    inferChimanewOriginCountry(c.title, c.sourceName, c.categories, c.genres, c.coverUrl)
+                }
+                val status = when {
+                    bestTotal != null && bestTotal > 0.0 && bestRead >= bestTotal -> TrackingStatus.COMPLETED
+                    bestRead > 0.0 -> TrackingStatus.IN_PROGRESS
+                    else -> TrackingStatus.PLAN_TO_TRACK
+                }
+                val newId = repository.insertMedia(
+                    MediaItemEntity(
+                        title = bestCopy.title.trim(),
+                        mediaType = MediaType.MANGA,
+                        originCountry = inferredOrigin,
+                        status = status,
+                        currentProgress = bestRead.coerceAtLeast(0.0),
+                        totalProgress = bestTotal,
+                        coverUrl = bestCover,
+                        chimanewMangaId = bestCopy.chimanewMangaId.takeIf { it > 0L },
+                        malId = mergedTrackers[TRACKER_MAL]?.toLongOrNull(),
+                        anilistId = mergedTrackers[TRACKER_ANILIST]?.toLongOrNull(),
+                        mangaUpdatesId = mergedTrackers[TRACKER_MANGAUPDATES]?.takeIf { it.isNotBlank() },
+                        bangumiId = mergedTrackers[TRACKER_BANGUMI]?.toLongOrNull(),
+                        kitsuId = mergedTrackers[TRACKER_KITSU]?.toLongOrNull(),
+                        simklId = mergedTrackers[TRACKER_SIMKL]?.toLongOrNull(),
+                        comickId = mergedTrackers[TRACKER_COMICK]?.takeIf { it.isNotBlank() },
+                        startedAtMs = if (bestRead > 0.0) now else null,
+                        // Keep bulk Chimanew imports out of History & Continue Tracking until user interacts/reads live
+                        lastUpdated = 0L
+                    )
+                )
+                if (newId > 0L) {
+                    autoImportedCount++
+                    if (groupCopies.size > 1) {
+                        duplicateGroups++
+                        duplicateMap[newId.toString()] = groupCopies.map { c ->
+                            ChimanewSourceCopy(
+                                chimanewMangaId = c.chimanewMangaId,
+                                sourceId = c.sourceId,
+                                sourceName = c.sourceName,
+                                title = c.title,
+                                highestChapterRead = c.highestChapterRead,
+                                totalChapters = c.totalChapters,
+                                categories = c.categories,
+                                coverUrl = c.coverUrl
+                            )
+                        }.sortedByDescending { it.highestChapterRead }
+                    }
+                    val allCats = groupCopies.flatMap { it.categories }.distinct()
+                    if (allCats.isNotEmpty()) {
+                        syncMangaCategories(newId, allCats, repository, preferenceManager)
+                        syncedCategories++
+                    }
+                }
+            }
+            manualReviewList.map { entry ->
+                UntrackedChimanewEntry(
+                    chimanewMangaId = entry.chimanewMangaId,
+                    title = entry.title,
+                    sourceName = entry.sourceName,
+                    highestChapterRead = entry.highestChapterRead,
+                    totalChapters = entry.totalChapters,
+                    coverUrl = entry.coverUrl,
+                    categories = entry.categories
+                )
+            }.distinctBy { LocalEpubScanner.normalizeMatchKey(it.title).ifBlank { it.title.trim().lowercase() } }
+        } else {
+            eligibleUnmatchedAll.distinctBy { LocalEpubScanner.normalizeMatchKey(it.title).ifBlank { it.title.trim().lowercase() } }
+        }
+
+        saveDuplicateMap(context, duplicateMap)
+        saveUntrackedEntries(context, remainingUntracked)
+
+        val report = ChimanewSyncReport(
             syncedManga = matchedGroups.size,
             updatedChapters = updatedChapters,
             syncedCategories = syncedCategories,
             duplicateGroups = duplicateGroups,
-            untrackedCount = dedupedUntracked.size,
-            sourceLabel = sourceLabel
+            untrackedCount = remainingUntracked.size,
+            sourceLabel = sourceLabel,
+            autoImportedCount = autoImportedCount,
+            totalInChimanew = parsed.size,
+            duplicateSourcesMerged = duplicateSourcesMerged,
+            dismissedCount = dismissedCount
         )
+        val summary = formatSyncSummary(report, sourceWord = "Chimanew")
+        preferenceManager.updateChimanewBridgeSettings {
+            it.copy(lastSyncedMs = System.currentTimeMillis(), lastSyncSummary = summary)
+        }
+        com.omnitrack.app.util.AppLogger.i("ChimanewBridge", "Sync ($sourceLabel): $summary")
+
+        return report
+    }
+
+    internal fun formatSyncSummary(
+        report: ChimanewSyncReport,
+        sourceWord: String = "Chimanew"
+    ): String = buildString {
+        if (report.totalInChimanew > 0) {
+            append("${report.totalInChimanew} in $sourceWord \u00B7 ")
+        }
+        append("${report.syncedManga} synced")
+        if (report.autoImportedCount > 0) append(" \u00B7 ${report.autoImportedCount} added")
+        if (report.untrackedCount > 0) append(" \u00B7 ${report.untrackedCount} unlinked")
+        if (report.dismissedCount > 0) append(" \u00B7 ${report.dismissedCount} skipped")
+        if (report.duplicateSourcesMerged > 0) append(" \u00B7 ${report.duplicateSourcesMerged} dupes merged")
+        if (report.updatedChapters > 0) append(" (${report.updatedChapters} ch updated)")
     }
 
     private class MangaLookupIndex(libraryManga: List<MediaItemEntity>) {
@@ -561,7 +802,7 @@ object ChimanewBridgeManager {
             }
         }
 
-        fun match(entry: ParsedChimanewManga): MediaItemEntity? {
+        fun match(entry: ParsedChimanewManga, allowNameFallback: Boolean = true): MediaItemEntity? {
             if (entry.chimanewMangaId > 0L) byChimanewId[entry.chimanewMangaId]?.let { return it }
             entry.trackerIds[TRACKER_MAL]?.toLongOrNull()?.let { byMalId[it] }?.let { return it }
             entry.trackerIds[TRACKER_ANILIST]?.toLongOrNull()?.let { byAnilistId[it] }?.let { return it }
@@ -574,6 +815,7 @@ object ChimanewBridgeManager {
             entry.trackerIds[TRACKER_SIMKL]?.toLongOrNull()?.let { bySimklId[it] }?.let { return it }
             entry.trackerIds[TRACKER_KITSU]?.toLongOrNull()?.let { byKitsuId[it] }?.let { return it }
             entry.trackerIds[TRACKER_COMICK]?.trim()?.lowercase()?.let { byComickId[it] }?.let { return it }
+            if (!allowNameFallback) return null
             val normTitle = LocalEpubScanner.normalizeMatchKey(entry.title)
             if (normTitle.isNotBlank()) byNormTitle[normTitle]?.let { return it }
             for (tTitle in entry.trackerTitles) {
@@ -583,6 +825,12 @@ object ChimanewBridgeManager {
             return null
         }
     }
+
+    internal fun matchLibraryMangaForSafety(
+        entry: ParsedChimanewManga,
+        libraryManga: List<MediaItemEntity>,
+        allowNameFallback: Boolean
+    ): MediaItemEntity? = MangaLookupIndex(libraryManga).match(entry, allowNameFallback = allowNameFallback)
 
     /**
      * Internal tracker-priority matching:
@@ -791,6 +1039,7 @@ object ChimanewBridgeManager {
         val catOrders = mutableListOf<Long>()
         val trackers = HashMap<Long, String>()
         val trackerTitles = mutableListOf<String>()
+        val genres = mutableListOf<String>()
 
         while (r.hasMore()) {
             val tag = r.readVarint().toInt()
@@ -799,6 +1048,7 @@ object ChimanewBridgeManager {
             when {
                 f == 1 && w == 0 -> sourceId = r.readVarint()
                 f == 3 && w == 2 -> title = r.readString()
+                f == 7 && w == 2 -> r.readString().trim().takeIf { it.isNotBlank() }?.let { genres.add(it) }
                 f == 9 && w == 2 -> coverUrl = r.readString().takeIf { it.isNotBlank() }
                 f == 16 && w == 2 -> {
                     totalChapters++
@@ -838,8 +1088,44 @@ object ChimanewBridgeManager {
             totalChapters = totalChapters,
             categories = cats,
             trackerIds = trackers,
-            trackerTitles = trackerTitles.distinct()
+            trackerTitles = trackerTitles.distinct(),
+            genres = genres.distinct()
         )
+    }
+
+    internal fun inferChimanewOriginCountry(
+        title: String,
+        sourceName: String,
+        categories: List<String>,
+        genres: List<String>,
+        coverUrl: String?
+    ): String? {
+        val tokens = (genres + categories).map { it.trim().lowercase() }
+        val src = sourceName.trim().lowercase()
+        val cov = coverUrl?.lowercase().orEmpty()
+        // Explicit genre / Chimanew category wins first
+        if (tokens.any { "manhwa" in it || "webtoon" in it || "korea" in it || it == "kr" }) return "KR"
+        if (tokens.any { "manhua" in it || "chinese" in it || "china" in it || it == "cn" }) return "CN"
+        if (tokens.any { it == "manga" || "japanese" in it || "japan" in it || "seinen" in it || "shounen" in it || "shonen" in it || "shoujo" in it || "josei" in it || it == "jp" }) return "JP"
+        // Script hints in title
+        if (title.any { it in '\uAC00'..'\uD7A3' }) return "KR"
+        if (title.any { it in '\u3040'..'\u30FF' }) return "JP"
+        // Source & cover host hints
+        val krSources = listOf(
+            "asura", "reaper", "flame", "webtoon", "naver", "kakao", "lezhin", "toomics",
+            "tappytoon", "tapas", "manta", "pstatic", "newtoki", "void-scans", "hivetoon",
+            "vortexscans", "rizz", "rolia", "luminous", "surya", "nightscans", "manhwaclan",
+            "manhwatop", "toonily", "zinmanga", "harimanga", "kaliscan", "1stkiss", "astrascans"
+        )
+        if (krSources.any { it in src || it in cov }) return "KR"
+        val cnSources = listOf(
+            "manhuaplus", "manhuaus", "manhuafast", "kuaikan", "kkmh", "bilibili", "ac.qq",
+            "colamanga", "baozimh", "dmzj", "manhuagui", "drake", "topmanhua", "manhuazong",
+            "snowmtl", "mangamtl"
+        )
+        if (cnSources.any { it in src || it in cov }) return "CN"
+        if (tokens.any { "long strip" in it || "full color" in it }) return "KR"
+        return null
     }
 
     private fun decodeBackupChapter(bytes: ByteArray): Pair<Boolean, Double> {

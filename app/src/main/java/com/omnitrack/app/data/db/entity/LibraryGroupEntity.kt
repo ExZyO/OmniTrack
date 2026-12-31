@@ -13,5 +13,7 @@ data class LibraryGroupEntity(
     val id: Long = 0L,
     val name: String,
     val createdAtMs: Long = System.currentTimeMillis(),
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val parentGroupId: Long? = null,
+    val customCoverPath: String? = null
 )

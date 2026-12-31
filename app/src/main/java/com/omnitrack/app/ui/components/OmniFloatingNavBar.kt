@@ -77,11 +77,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.omnitrack.app.data.preferences.FloatingBarGlassStyle
 import com.omnitrack.app.ui.components.glass.GlassBarSurface
 import com.omnitrack.app.ui.components.jelly.JellyMotion
-import com.omnitrack.app.ui.components.jelly.drawJellyGlow
 import com.omnitrack.app.ui.components.jelly.drawJellyPill
 import com.omnitrack.app.ui.components.jelly.jellyPillPath
 import com.omnitrack.app.ui.theme.AccentGold
@@ -177,8 +178,7 @@ fun OmniFloatingNavBar(
     scrollState: OmniNavBarScrollState,
     modifier: Modifier = Modifier,
     hazeState: HazeState? = null,
-    glowEnabled: Boolean = false,
-    pauseLiveBlur: Boolean = false,
+    glassStyle: FloatingBarGlassStyle = FloatingBarGlassStyle.FROSTED_BLUR,
     onActiveTabReSelected: ((NavDestination) -> Unit)? = null
 ) {
     val density = LocalDensity.current.density
@@ -208,12 +208,6 @@ fun OmniFloatingNavBar(
             }
         }
     }
-
-    val glowStrength by animateFloatAsState(
-        targetValue = if (glowEnabled) 1f else 0f,
-        animationSpec = tween(420, easing = FastOutSlowInEasing),
-        label = "nav_glow_strength"
-    )
 
     val labelFraction by animateFloatAsState(
         targetValue = scrollState.labelVisibility,
@@ -306,21 +300,16 @@ fun OmniFloatingNavBar(
                                 translationX = motion.frame.panelOffset * density
                             }
                     ) {
-                        // 1. Liquid Glass Surface with Warm Gold Specular Rim
+                        // 1. Floating Bar Glass Surface (Off / Frosted Blur / Neutral Liquid Glass)
                         Box(
                             modifier = Modifier
                                 .matchParentSize()
                                 .clip(RoundedCornerShape(50))
-                                .drawWithContent {
-                                    drawContent()
-                                    drawJellyGlow(motion.frame, AccentGold.copy(alpha = glowStrength))
-                                }
                         ) {
                             GlassBarSurface(
                                 hazeState = hazeState,
                                 modifier = Modifier.matchParentSize(),
-                                glowStrength = glowStrength,
-                                pauseLiveBlur = pauseLiveBlur
+                                glassStyle = glassStyle
                             )
                         }
 
@@ -359,7 +348,7 @@ fun OmniFloatingNavBar(
                                             motion.frame,
                                             items.size,
                                             selectedSurface,
-                                            AccentGold.copy(alpha = glowStrength)
+                                            Color.Transparent
                                         ) { drawContent() }
                                     }
                             ) {

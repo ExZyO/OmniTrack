@@ -7,6 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.omnitrack.app.data.db.dao.AudiobookBookmarkDao
 import com.omnitrack.app.data.db.dao.BookEntryDao
 import com.omnitrack.app.data.db.dao.BookQuoteDao
 import com.omnitrack.app.data.db.dao.CategoryDao
@@ -15,11 +16,18 @@ import com.omnitrack.app.data.db.dao.EpisodeProgressDao
 import com.omnitrack.app.data.db.dao.FanficChapterDao
 import com.omnitrack.app.data.db.dao.GameEntryDao
 import com.omnitrack.app.data.db.dao.LibraryGroupDao
+import com.omnitrack.app.data.db.dao.LocalAudiobookDao
 import com.omnitrack.app.data.db.dao.LocalEpubDao
 import com.omnitrack.app.data.db.dao.MediaDao
+import com.omnitrack.app.data.db.dao.ReaderBookmarkDao
+import com.omnitrack.app.data.db.dao.ReaderHighlightDao
+import com.omnitrack.app.data.db.dao.ReaderPendingPositionDao
+import com.omnitrack.app.data.db.dao.ReaderReplaceRuleDao
+import com.omnitrack.app.data.db.dao.ReaderSessionDao
 import com.omnitrack.app.data.db.dao.SeasonMetaDao
 import com.omnitrack.app.data.db.dao.SyncQueueDao
 import com.omnitrack.app.data.db.dao.VnRouteDao
+import com.omnitrack.app.data.db.entity.AudiobookBookmarkEntity
 import com.omnitrack.app.data.db.entity.BookEntryEntity
 import com.omnitrack.app.data.db.entity.BookQuoteEntity
 import com.omnitrack.app.data.db.entity.CategoryEntity
@@ -29,8 +37,14 @@ import com.omnitrack.app.data.db.entity.FanficChapterEntity
 import com.omnitrack.app.data.db.entity.GameEntryEntity
 import com.omnitrack.app.data.db.entity.LibraryGroupEntity
 import com.omnitrack.app.data.db.entity.LibraryGroupItemEntity
+import com.omnitrack.app.data.db.entity.LocalAudiobookEntity
 import com.omnitrack.app.data.db.entity.LocalEpubFileEntity
 import com.omnitrack.app.data.db.entity.MediaItemEntity
+import com.omnitrack.app.data.db.entity.ReaderBookmarkEntity
+import com.omnitrack.app.data.db.entity.ReaderHighlightEntity
+import com.omnitrack.app.data.db.entity.ReaderPendingPositionEntity
+import com.omnitrack.app.data.db.entity.ReaderReplaceRuleEntity
+import com.omnitrack.app.data.db.entity.ReaderSessionEntity
 import com.omnitrack.app.data.db.entity.SeasonMetaEntity
 import com.omnitrack.app.data.db.entity.SyncQueueEntity
 import com.omnitrack.app.data.db.entity.VnRouteEntity
@@ -50,10 +64,17 @@ import com.omnitrack.app.data.db.entity.VnRouteEntity
         SeasonMetaEntity::class,
         LibraryGroupEntity::class,
         LibraryGroupItemEntity::class,
-        LocalEpubFileEntity::class
+        LocalEpubFileEntity::class,
+        ReaderBookmarkEntity::class,
+        ReaderHighlightEntity::class,
+        ReaderSessionEntity::class,
+        ReaderReplaceRuleEntity::class,
+        ReaderPendingPositionEntity::class,
+        LocalAudiobookEntity::class,
+        AudiobookBookmarkEntity::class
     ],
-    version = 32,
-    exportSchema = false
+    version = 39,
+    exportSchema = true
 )
 @TypeConverters(Converters::class)
 abstract class OmniTrackDatabase : RoomDatabase() {
@@ -71,6 +92,13 @@ abstract class OmniTrackDatabase : RoomDatabase() {
     abstract fun seasonMetaDao(): SeasonMetaDao
     abstract fun libraryGroupDao(): LibraryGroupDao
     abstract fun localEpubDao(): LocalEpubDao
+    abstract fun readerBookmarkDao(): ReaderBookmarkDao
+    abstract fun readerHighlightDao(): ReaderHighlightDao
+    abstract fun readerSessionDao(): ReaderSessionDao
+    abstract fun readerReplaceRuleDao(): ReaderReplaceRuleDao
+    abstract fun readerPendingPositionDao(): ReaderPendingPositionDao
+    abstract fun localAudiobookDao(): LocalAudiobookDao
+    abstract fun audiobookBookmarkDao(): AudiobookBookmarkDao
 
     companion object {
         @Volatile
@@ -470,6 +498,205 @@ abstract class OmniTrackDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_32_33 = object : Migration(32, 33) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE local_epub_files ADD COLUMN subfolderGroup TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE local_epub_files ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE local_epub_files ADD COLUMN wordCount INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE local_epub_files ADD COLUMN readablePath TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE local_epub_files ADD COLUMN readerChapterIndex INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE local_epub_files ADD COLUMN readerBlockIndex INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE local_epub_files ADD COLUMN readerScrollOffsetPx INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE local_epub_files ADD COLUMN readerProgressPercent REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE local_epub_files ADD COLUMN readerLastOpenedMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE local_epub_files ADD COLUMN progressMode TEXT NOT NULL DEFAULT 'AUTO'")
+                db.execSQL("ALTER TABLE local_epub_files ADD COLUMN chapterOffset INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE local_epub_files ADD COLUMN manualProgressLocked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS reader_bookmarks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        epubUri TEXT NOT NULL,
+                        mediaId INTEGER DEFAULT NULL,
+                        chapterIndex INTEGER NOT NULL,
+                        blockIndex INTEGER NOT NULL,
+                        scrollOffsetPx INTEGER NOT NULL DEFAULT 0,
+                        progressPercent REAL NOT NULL DEFAULT 0.0,
+                        chapterTitle TEXT NOT NULL DEFAULT '',
+                        snippet TEXT NOT NULL DEFAULT '',
+                        createdAtMs INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reader_bookmarks_epubUri ON reader_bookmarks(epubUri)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reader_bookmarks_mediaId ON reader_bookmarks(mediaId)")
+            }
+        }
+
+        val MIGRATION_33_34 = object : Migration(33, 34) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE library_groups ADD COLUMN parentGroupId INTEGER DEFAULT NULL")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS reader_highlights (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        epubUri TEXT NOT NULL,
+                        chapterIndex INTEGER NOT NULL,
+                        blockIndex INTEGER NOT NULL,
+                        startOffset INTEGER NOT NULL DEFAULT 0,
+                        endOffset INTEGER NOT NULL DEFAULT 0,
+                        selectedText TEXT NOT NULL,
+                        style TEXT NOT NULL DEFAULT 'HIGHLIGHT',
+                        colorArgb INTEGER NOT NULL DEFAULT -5874532,
+                        noteText TEXT DEFAULT NULL,
+                        progressPercent REAL NOT NULL DEFAULT 0.0,
+                        chapterTitle TEXT NOT NULL DEFAULT '',
+                        createdAtMs INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reader_highlights_epubUri ON reader_highlights(epubUri)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS reader_sessions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        epubUri TEXT NOT NULL,
+                        dateEpochDay INTEGER NOT NULL,
+                        durationSeconds INTEGER NOT NULL DEFAULT 0,
+                        wordsRead INTEGER NOT NULL DEFAULT 0,
+                        avgWpm INTEGER NOT NULL DEFAULT 0,
+                        progressPercent REAL NOT NULL DEFAULT 0.0,
+                        updatedAtMs INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reader_sessions_epubUri ON reader_sessions(epubUri)")
+            }
+        }
+
+        val MIGRATION_34_35 = object : Migration(34, 35) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS reader_replace_rules (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        scopeKey TEXT NOT NULL DEFAULT 'GLOBAL',
+                        originalText TEXT NOT NULL,
+                        replacementText TEXT NOT NULL DEFAULT '',
+                        isRegex INTEGER NOT NULL DEFAULT 0,
+                        caseSensitive INTEGER NOT NULL DEFAULT 0,
+                        isTtsFilter INTEGER NOT NULL DEFAULT 0,
+                        isEnabled INTEGER NOT NULL DEFAULT 1,
+                        sortOrder INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reader_replace_rules_scopeKey ON reader_replace_rules(scopeKey)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reader_replace_rules_isTtsFilter ON reader_replace_rules(isTtsFilter)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS reader_pending_positions (
+                        normalizedFileName TEXT NOT NULL PRIMARY KEY,
+                        chapterIndex INTEGER NOT NULL DEFAULT 0,
+                        charOffset INTEGER NOT NULL DEFAULT 0,
+                        progressPercent REAL NOT NULL DEFAULT 0.0,
+                        updatedAtMs INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_35_36 = object : Migration(35, 36) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reader_highlights ADD COLUMN imagePath TEXT")
+                db.execSQL("ALTER TABLE reader_highlights ADD COLUMN applyToEntireBook INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_36_37 = object : Migration(36, 37) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Readium Locator JSON + per-book engine override
+                // (readerEngineOverride: NULL inherit global, 1 Readium, 0 Native).
+                db.execSQL("ALTER TABLE local_epub_files ADD COLUMN readerLocatorJson TEXT")
+                db.execSQL("ALTER TABLE local_epub_files ADD COLUMN readerEngineOverride INTEGER")
+                db.execSQL("ALTER TABLE reader_bookmarks ADD COLUMN locatorJson TEXT")
+                db.execSQL("ALTER TABLE reader_highlights ADD COLUMN locatorJson TEXT")
+                db.execSQL("ALTER TABLE reader_pending_positions ADD COLUMN locatorJson TEXT")
+            }
+        }
+
+        val MIGRATION_37_38 = object : Migration(37, 38) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS local_audiobooks (
+                        uri TEXT NOT NULL PRIMARY KEY,
+                        folderId TEXT NOT NULL DEFAULT '',
+                        mediaId INTEGER,
+                        epubUri TEXT,
+                        fileName TEXT NOT NULL,
+                        displayTitle TEXT NOT NULL,
+                        author TEXT,
+                        coverPath TEXT,
+                        isMultiFileFolder INTEGER NOT NULL DEFAULT 0,
+                        trackUrisJson TEXT,
+                        chaptersJson TEXT,
+                        durationMs INTEGER NOT NULL DEFAULT 0,
+                        positionMs INTEGER NOT NULL DEFAULT 0,
+                        chapterIndex INTEGER NOT NULL DEFAULT 0,
+                        playbackSpeed REAL NOT NULL DEFAULT 1.0,
+                        chapterSyncOffset INTEGER NOT NULL DEFAULT 0,
+                        syncMode TEXT,
+                        skipSilence INTEGER,
+                        voiceBoostDb INTEGER,
+                        nightLeveling INTEGER,
+                        usePerBookProfile INTEGER NOT NULL DEFAULT 1,
+                        lastPlayedMs INTEGER NOT NULL DEFAULT 0,
+                        fileSizeBytes INTEGER NOT NULL DEFAULT 0,
+                        lastModifiedMs INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_audiobooks_mediaId ON local_audiobooks(mediaId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_audiobooks_epubUri ON local_audiobooks(epubUri)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_audiobooks_folderId ON local_audiobooks(folderId)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS audiobook_bookmarks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        audiobookUri TEXT NOT NULL,
+                        mediaId INTEGER,
+                        chapterIndex INTEGER NOT NULL DEFAULT 0,
+                        chapterTitle TEXT NOT NULL DEFAULT '',
+                        positionMs INTEGER NOT NULL DEFAULT 0,
+                        note TEXT NOT NULL DEFAULT '',
+                        createdAtMs INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_audiobook_bookmarks_audiobookUri ON audiobook_bookmarks(audiobookUri)")
+            }
+        }
+
+        val MIGRATION_38_39 = object : Migration(38, 39) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE local_audiobooks ADD COLUMN sortOrder INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE library_groups ADD COLUMN customCoverPath TEXT")
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
+            MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15,
+            MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
+            MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23,
+            MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27,
+            MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31,
+            MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35,
+            MIGRATION_35_36, MIGRATION_36_37, MIGRATION_37_38, MIGRATION_38_39
+        )
+
         fun getDatabase(context: Context): OmniTrackDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -477,7 +704,7 @@ abstract class OmniTrackDatabase : RoomDatabase() {
                     OmniTrackDatabase::class.java,
                     "omnitrack.db"
                 )
-                    .addMigrations(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32)
+                    .addMigrations(*ALL_MIGRATIONS)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
@@ -492,7 +719,6 @@ abstract class OmniTrackDatabase : RoomDatabase() {
                             } catch (_: Exception) {}
                         }
                     })
-                    .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance
                 instance

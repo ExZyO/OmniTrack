@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Update
 import com.omnitrack.app.data.db.entity.LibraryGroupEntity
 import com.omnitrack.app.data.db.entity.LibraryGroupItemEntity
 import kotlinx.coroutines.flow.Flow
@@ -23,6 +24,12 @@ interface LibraryGroupDao {
 
     @Query("SELECT * FROM library_groups WHERE id = :groupId LIMIT 1")
     suspend fun getGroupByIdOnce(groupId: Long): LibraryGroupEntity?
+
+    @Query("SELECT * FROM library_groups WHERE parentGroupId = :parentId ORDER BY name COLLATE NOCASE ASC")
+    fun observeChildGroups(parentId: Long): Flow<List<LibraryGroupEntity>>
+
+    @Query("SELECT * FROM library_groups WHERE parentGroupId = :parentId ORDER BY name COLLATE NOCASE ASC")
+    suspend fun getChildGroupsOnce(parentId: Long): List<LibraryGroupEntity>
 
     @Query("SELECT * FROM library_group_items ORDER BY groupId ASC, sortOrder ASC, addedAtMs ASC")
     fun getAllMemberships(): Flow<List<LibraryGroupItemEntity>>
@@ -57,14 +64,26 @@ interface LibraryGroupDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAllGroups(groups: List<LibraryGroupEntity>)
 
+    @Update
+    suspend fun updateGroup(group: LibraryGroupEntity)
+
     @Query("UPDATE library_groups SET name = :name, updatedAtMs = :updatedAtMs WHERE id = :groupId")
     suspend fun renameGroup(groupId: Long, name: String, updatedAtMs: Long = System.currentTimeMillis())
+
+    @Query("UPDATE library_groups SET customCoverPath = :coverPath, updatedAtMs = :updatedAtMs WHERE id = :groupId")
+    suspend fun updateGroupCover(groupId: Long, coverPath: String?, updatedAtMs: Long = System.currentTimeMillis())
 
     @Query("UPDATE library_groups SET updatedAtMs = :updatedAtMs WHERE id = :groupId")
     suspend fun touchGroup(groupId: Long, updatedAtMs: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM library_groups WHERE id = :groupId")
     suspend fun deleteGroupById(groupId: Long)
+
+    @Query("SELECT id FROM library_groups WHERE parentGroupId = :parentId")
+    suspend fun getChildGroupIdsOnce(parentId: Long): List<Long>
+
+    @Query("DELETE FROM library_groups WHERE parentGroupId = :parentId")
+    suspend fun deleteChildGroups(parentId: Long)
 
     @Query("DELETE FROM library_groups")
     suspend fun deleteAllGroups()
@@ -101,7 +120,6 @@ interface LibraryGroupDao {
         orderedMediaIds.forEachIndexed { idx, mediaId ->
             updateMemberSortOrder(groupId, mediaId, idx)
         }
-        touchGroup(groupId)
     }
 
     @Transaction

@@ -1,5 +1,8 @@
 package com.omnitrack.app.ui.screens.home.views
 
+import com.omnitrack.app.ui.components.safeSheetInsets
+
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -19,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -66,8 +70,9 @@ import coil3.compose.AsyncImage
 import com.omnitrack.app.data.artwork.ArtworkModelResolver
 import com.omnitrack.app.data.enrichment.CalendarReleaseItem
 import com.omnitrack.app.data.model.MediaType
+import androidx.compose.material.icons.outlined.FilterList
 import com.omnitrack.app.ui.theme.AccentGold
-import androidx.compose.material.icons.filled.Tune
+import com.omnitrack.app.ui.theme.FilterActiveYellow
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
@@ -87,6 +92,20 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 
+class ReleaseCalendarUiState(
+    initialDate: LocalDate = LocalDate.now(ZoneId.systemDefault())
+) {
+    var onlyLibraryOverride by mutableStateOf<Boolean?>(null)
+    var selectedTypeFilter by mutableStateOf("ALL")
+    var selectedDate by mutableStateOf(initialDate)
+    var isMonthView by mutableStateOf(false)
+    var blurSpoilers by mutableStateOf(false)
+    var displayedMonth by mutableStateOf(YearMonth.from(initialDate))
+    val listState = LazyListState()
+    val categoryScrollState = ScrollState(initial = 0)
+    val dayStripScrollState = ScrollState(initial = 0)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReleaseCalendarScreen(
@@ -100,7 +119,8 @@ fun ReleaseCalendarScreen(
     onOpenLocalMedia: (Long) -> Unit,
     onPreviewRelease: (CalendarReleaseItem) -> Unit,
     onAddRelease: (CalendarReleaseItem) -> Unit,
-    onLoadMonthWindow: () -> Unit = {}
+    onLoadMonthWindow: () -> Unit = {},
+    calendarUiState: ReleaseCalendarUiState = remember { ReleaseCalendarUiState() }
 ) {
     val zone = remember { ZoneId.systemDefault() }
     val today = remember { LocalDate.now(zone) }
@@ -112,13 +132,13 @@ fun ReleaseCalendarScreen(
         }
     }
     val hasLibraryMatches = activeLibraryReleases.isNotEmpty()
-    var onlyLibrary by remember(hasLibraryMatches) { mutableStateOf(hasLibraryMatches) }
-    var selectedTypeFilter by remember { mutableStateOf("ALL") }
-    var selectedDate by remember { mutableStateOf(today) }
-    var isMonthView by remember { mutableStateOf(false) }
-    var blurSpoilers by remember { mutableStateOf(false) }
+    val onlyLibrary = calendarUiState.onlyLibraryOverride ?: hasLibraryMatches
+    val selectedTypeFilter = calendarUiState.selectedTypeFilter
+    val selectedDate = calendarUiState.selectedDate
+    val isMonthView = calendarUiState.isMonthView
+    val blurSpoilers = calendarUiState.blurSpoilers
     var showFilterSheet by remember { mutableStateOf(false) }
-    var displayedMonth by remember { mutableStateOf(YearMonth.from(today)) }
+    val displayedMonth = calendarUiState.displayedMonth
 
     LaunchedEffect(isMonthView) {
         if (isMonthView) {
@@ -182,22 +202,12 @@ fun ReleaseCalendarScreen(
             )
             val hasActiveFilters = hideDroppedAndOnHold || blurSpoilers
             IconButton(onClick = { showFilterSheet = true }) {
-                Box(contentAlignment = Alignment.TopEnd) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Calendar Filters",
-                        tint = if (hasActiveFilters) AccentGold else TextSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    if (hasActiveFilters) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(AccentGold)
-                        )
-                    }
-                }
+                Icon(
+                    imageVector = Icons.Outlined.FilterList,
+                    contentDescription = "Calendar Filters",
+                    tint = if (hasActiveFilters) FilterActiveYellow else TextSecondary,
+                    modifier = Modifier.size(21.dp)
+                )
             }
             IconButton(onClick = onRefresh) {
                 if (isLoading) {
@@ -229,24 +239,24 @@ fun ReleaseCalendarScreen(
                 CompactUnderlineTab(
                     label = "My Library",
                     selected = onlyLibrary,
-                    onClick = { onlyLibrary = true }
+                    onClick = { calendarUiState.onlyLibraryOverride = true }
                 )
                 CompactUnderlineTab(
                     label = "All",
                     selected = !onlyLibrary,
-                    onClick = { onlyLibrary = false }
+                    onClick = { calendarUiState.onlyLibraryOverride = false }
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 CompactUnderlineTab(
                     label = "Agenda",
                     selected = !isMonthView,
-                    onClick = { isMonthView = false }
+                    onClick = { calendarUiState.isMonthView = false }
                 )
                 CompactUnderlineTab(
                     label = "Month",
                     selected = isMonthView,
-                    onClick = { isMonthView = true }
+                    onClick = { calendarUiState.isMonthView = true }
                 )
             }
         }
@@ -277,7 +287,7 @@ fun ReleaseCalendarScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalScroll(calendarUiState.categoryScrollState)
                 .padding(horizontal = 18.dp),
             horizontalArrangement = Arrangement.spacedBy(18.dp)
         ) {
@@ -285,7 +295,7 @@ fun ReleaseCalendarScreen(
                 CompactUnderlineTab(
                     label = label,
                     selected = selectedTypeFilter == key,
-                    onClick = { selectedTypeFilter = key }
+                    onClick = { calendarUiState.selectedTypeFilter = key }
                 )
             }
         }
@@ -293,6 +303,7 @@ fun ReleaseCalendarScreen(
 
         if (showFilterSheet) {
             ModalBottomSheet(
+                modifier = Modifier.safeSheetInsets(),
                 onDismissRequest = { showFilterSheet = false },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 containerColor = AmoledBlack,
@@ -361,7 +372,7 @@ fun ReleaseCalendarScreen(
                         )
                         Switch(
                             checked = blurSpoilers,
-                            onCheckedChange = { blurSpoilers = it },
+                            onCheckedChange = { calendarUiState.blurSpoilers = it },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = AmoledBlack,
                                 checkedTrackColor = AccentGold
@@ -377,7 +388,7 @@ fun ReleaseCalendarScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
+                    .horizontalScroll(calendarUiState.dayStripScrollState)
                     .padding(horizontal = 14.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -388,7 +399,7 @@ fun ReleaseCalendarScreen(
                     Column(
                         modifier = Modifier
                             .width(46.dp)
-                            .clickable { selectedDate = day }
+                            .clickable { calendarUiState.selectedDate = day }
                             .padding(top = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -451,7 +462,7 @@ fun ReleaseCalendarScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = { displayedMonth = displayedMonth.minusMonths(1) },
+                        onClick = { calendarUiState.displayedMonth = displayedMonth.minusMonths(1) },
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(Icons.Default.ChevronLeft, contentDescription = "Previous month", tint = TextPrimary)
@@ -463,7 +474,7 @@ fun ReleaseCalendarScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     IconButton(
-                        onClick = { displayedMonth = displayedMonth.plusMonths(1) },
+                        onClick = { calendarUiState.displayedMonth = displayedMonth.plusMonths(1) },
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(Icons.Default.ChevronRight, contentDescription = "Next month", tint = TextPrimary)
@@ -496,7 +507,7 @@ fun ReleaseCalendarScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(34.dp)
-                                        .clickable { selectedDate = day },
+                                        .clickable { calendarUiState.selectedDate = day },
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center
                                 ) {
@@ -570,6 +581,7 @@ fun ReleaseCalendarScreen(
             }
         } else {
             LazyColumn(
+                state = calendarUiState.listState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),

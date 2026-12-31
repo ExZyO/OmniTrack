@@ -1,5 +1,7 @@
 package com.omnitrack.app.ui.screens.detail.components
 
+import com.omnitrack.app.ui.components.safeSheetInsets
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,8 +31,10 @@ import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,6 +54,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,12 +104,15 @@ fun DetailLocalEpubSection(
     onReorderEpubs: (List<String>) -> Unit = {},
     onLoadMoveTargets: suspend () -> List<Pair<Long, String>> = { emptyList() },
     onMoveEpubToEntry: (LocalEpubFileEntity, Long) -> Unit = { _, _ -> },
+    pinnedGroups: Set<String> = emptySet(),
+    onTogglePinEpub: (LocalEpubFileEntity) -> Unit = {},
+    onTogglePinGroup: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var editingEpub by remember { mutableStateOf<LocalEpubFileEntity?>(null) }
     var movingEpub by remember { mutableStateOf<LocalEpubFileEntity?>(null) }
     var moveTargets by remember { mutableStateOf<List<Pair<Long, String>>>(emptyList()) }
-    var isExpanded by remember(epubs.firstOrNull()?.mediaId) { mutableStateOf(false) }
+    var isExpanded by rememberSaveable(epubs.firstOrNull()?.mediaId) { mutableStateOf(false) }
     var showReorderSheet by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -238,19 +246,75 @@ fun DetailLocalEpubSection(
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.5.dp)
-                epubs.forEachIndexed { idx, epub ->
-            val pct = epub.moonProgressPercent
+                val groupedBySubfolder = remember(epubs, pinnedGroups) {
+                    val map = epubs.groupBy { it.subfolderGroup?.takeIf { g -> g.isNotBlank() } }
+                    val sortedKeys = map.keys.sortedWith(
+                        compareBy<String?> { it != null }
+                            .thenByDescending { it != null && it in pinnedGroups }
+                            .thenBy { it?.lowercase().orEmpty() }
+                    )
+                    sortedKeys.map { k -> k to (map[k].orEmpty()) }
+                }
+                var globalIdx = 0
+                groupedBySubfolder.forEach { (subGroup, groupEpubs) ->
+                    if (!subGroup.isNullOrBlank()) {
+                        val isGroupPinned = subGroup in pinnedGroups
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "GROUP · ${subGroup.uppercase()}",
+                                color = AccentGold.copy(alpha = 0.85f),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.7.sp
+                            )
+                            IconButton(
+                                onClick = { onTogglePinGroup(subGroup) },
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isGroupPinned) androidx.compose.material.icons.Icons.Filled.PushPin else androidx.compose.material.icons.Icons.Outlined.PushPin,
+                                    contentDescription = if (isGroupPinned) "Unpin group" else "Pin group",
+                                    tint = if (isGroupPinned) AccentGold else TextMuted.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                    groupEpubs.forEach { epub ->
+                        val idx = globalIdx++
+            val pct = epub.readerProgressPercent.takeIf { it > 0f } ?: epub.moonProgressPercent
             val volNum = epub.volumeNumber?.takeIf { it > 0 && it < 1000 } ?: (idx + 1)
             val isCompleted = (pct != null && pct >= 95f) || volNum in watchedVolumes
             val label = epub.volumeLabel?.takeIf { it.isNotBlank() }
                 ?: epub.volumeNumber?.let { "Vol. $it" }
                 ?: epub.displayTitle
-            val subtitle = when {
-                isCompleted && pct != null && pct >= 95f -> "100% read \u00B7 Moon+ Reader Pro"
-                isCompleted -> "Read \u00B7 ${epub.fileName.substringBeforeLast('.')}"
-                pct != null && pct >= 1f -> "${pct.roundToInt()}% read \u00B7 Moon+ Reader Pro"
-                epub.chapterCount != null && epub.chapterCount >= 15 -> "${epub.chapterCount} chapters \u00B7 ${epub.fileName.substringBeforeLast('.')}"
-                else -> epub.fileName.substringBeforeLast('.')
+            val wordsPart = epub.wordCount?.takeIf { it > 0 }?.let { words ->
+                when {
+                    words >= 1_000_000 -> String.format(java.util.Locale.US, "%.2fM words", words / 1_000_000.0)
+                    words >= 1_000 -> String.format(java.util.Locale.US, "%.1fk words", words / 1_000.0)
+                    else -> "$words words"
+                }
+            }
+            val progressPart = when {
+                isCompleted && pct != null && pct >= 95f -> "100% read"
+                isCompleted -> "Read"
+                pct != null && pct >= 1f -> "${pct.roundToInt()}% read"
+                epub.chapterCount != null && epub.chapterCount >= 15 -> "${epub.chapterCount} chapters"
+                else -> null
+            }
+            val subtitle = listOfNotNull(
+                progressPart,
+                wordsPart,
+                epub.fileName.substringBeforeLast('.')
+            ).joinToString(" · ")
+            val exactLocation = remember(epub.uri, epub.readablePath) {
+                com.omnitrack.app.data.reader.EpubSessionOpener.formatExactEpubLocation(epub.uri, epub.readablePath)
             }
 
             Column(
@@ -281,6 +345,14 @@ fun DetailLocalEpubSection(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = exactLocation,
+                            color = TextMuted.copy(alpha = 0.78f),
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         if (pct != null && pct in 1f..94.9f) {
                             Spacer(modifier = Modifier.height(6.dp))
                             Box(
@@ -297,6 +369,18 @@ fun DetailLocalEpubSection(
                                 )
                             }
                         }
+                    }
+
+                    IconButton(
+                        onClick = { onTogglePinEpub(epub) },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (epub.isPinned) androidx.compose.material.icons.Icons.Filled.PushPin else androidx.compose.material.icons.Icons.Outlined.PushPin,
+                            contentDescription = if (epub.isPinned) "Unpin book" else "Pin book",
+                            tint = if (epub.isPinned) AccentGold else TextMuted.copy(alpha = 0.55f),
+                            modifier = Modifier.size(14.dp)
+                        )
                     }
 
                     IconButton(
@@ -342,7 +426,8 @@ fun DetailLocalEpubSection(
             if (idx < epubs.lastIndex) {
                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.5.dp)
             }
-        }
+                    }
+                }
             HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.5.dp)
             }
         }
@@ -362,6 +447,7 @@ fun DetailLocalEpubSection(
             }
         }
         ModalBottomSheet(
+            modifier = Modifier.safeSheetInsets(),
             onDismissRequest = {
                 onReorderEpubs(workingList.map { it.uri })
                 showReorderSheet = false
@@ -694,6 +780,8 @@ fun LinkOnlineMetadataSheet(
     }
 
     ModalBottomSheet(
+
+        modifier = Modifier.safeSheetInsets(),
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = AmoledBlack,
@@ -812,14 +900,21 @@ fun LinkOnlineMetadataSheet(
             Spacer(modifier = Modifier.height(12.dp))
             HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.5.dp)
 
-            if (isSearching) {
-                Box(
+            if (isSearching && results.isEmpty()) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(140.dp),
-                    contentAlignment = Alignment.Center
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
                     CircularProgressIndicator(color = AccentGold, strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Searching metadata sources...",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
                 }
             } else if (results.isEmpty()) {
                 Box(
@@ -831,6 +926,26 @@ fun LinkOnlineMetadataSheet(
                     Text("No online matches found", color = TextMuted, fontSize = 13.sp)
                 }
             } else {
+                if (isSearching) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = AccentGold,
+                            strokeWidth = 1.8.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Checking more sources...",
+                            color = TextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()

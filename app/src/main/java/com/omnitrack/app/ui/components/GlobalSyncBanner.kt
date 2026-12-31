@@ -1,30 +1,43 @@
 package com.omnitrack.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -43,23 +56,55 @@ private val WhiteSyncBannerTrack = Color(0x1F121418)
 private val ErrorSyncBannerBg = Color(0xFF3A1216)
 private val ErrorSyncBannerFg = Color(0xFFFCA5A5)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GlobalSyncBanner(
     activeTasks: List<GlobalSyncTask>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    visibleOverride: Boolean? = null
 ) {
     val activeTask = activeTasks.lastOrNull()
     val density = LocalDensity.current
+    var allowBannerVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(activeTask != null, activeTask?.isError, visibleOverride) {
+        if (visibleOverride != null) {
+            allowBannerVisible = visibleOverride
+            return@LaunchedEffect
+        }
+        when {
+            activeTask == null -> allowBannerVisible = false
+            activeTask.isError -> allowBannerVisible = true
+            !allowBannerVisible -> {
+                delay(750L)
+                allowBannerVisible = true
+            }
+        }
+    }
+
+    val isVisible = visibleOverride ?: (activeTask != null && (activeTask.isError || allowBannerVisible))
+    // Keep last non-null task while sliding/fading out so the exit transition never blanks out mid-animation.
+    var lastRenderedTask by remember { mutableStateOf(activeTask) }
+    var lastTaskCount by remember { mutableStateOf(activeTasks.size) }
+    if (activeTask != null) {
+        lastRenderedTask = activeTask
+        lastTaskCount = activeTasks.size
+    }
 
     AnimatedVisibility(
-        visible = activeTask != null,
-        enter = expandVertically(),
-        exit = shrinkVertically(),
+        visible = isVisible && lastRenderedTask != null,
+        enter = expandVertically(
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            expandFrom = Alignment.Top
+        ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+        exit = shrinkVertically(
+            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+            shrinkTowards = Alignment.Top
+        ) + fadeOut(animationSpec = tween(durationMillis = 160)),
         modifier = modifier
     ) {
-        val task = activeTask ?: return@AnimatedVisibility
+        val task = activeTask ?: lastRenderedTask ?: return@AnimatedVisibility
         val pctSuffix = task.progress?.let { " (${(it.coerceIn(0f, 1f) * 100f).roundToInt()}%)" }.orEmpty()
-        val extraCount = if (activeTasks.size > 1) " +${activeTasks.size - 1}" else ""
+        val extraCount = if (lastTaskCount > 1) " +${lastTaskCount - 1}" else ""
         val displayLine = buildString {
             append(task.label)
             if (pctSuffix.isNotEmpty() && !task.label.contains("%")) append(pctSuffix)
@@ -76,6 +121,7 @@ fun GlobalSyncBanner(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .shadow(elevation = 4.dp)
                 .background(bgColor)
                 .then(
                     if (task.isError) {
@@ -84,7 +130,11 @@ fun GlobalSyncBanner(
                         }
                     } else Modifier
                 )
-                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(
+                    WindowInsets.statusBarsIgnoringVisibility
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Top)
+                )
         ) {
             Row(
                 modifier = Modifier
@@ -109,7 +159,13 @@ fun GlobalSyncBanner(
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            repeatDelayMillis = 1200,
+                            velocity = 36.dp
+                        ),
                     onTextLayout = {
                         with(density) {
                             textHeight = it.size.height.toDp()

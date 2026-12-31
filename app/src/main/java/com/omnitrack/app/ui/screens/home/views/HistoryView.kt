@@ -1,5 +1,7 @@
 package com.omnitrack.app.ui.screens.home.views
 
+import com.omnitrack.app.ui.components.safeSheetInsets
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -159,6 +161,11 @@ fun HistoryView(
 
     LaunchedEffect(isMultiSelectMode) {
         onMultiSelectChanged(isMultiSelectMode)
+    }
+
+    androidx.activity.compose.BackHandler(enabled = isMultiSelectMode) {
+        isMultiSelectMode = false
+        selectedIds = emptySet()
     }
 
     val activeHistoryMedia = remember(allMedia) {
@@ -639,6 +646,7 @@ fun HistoryView(
             ArtworkModelResolver.toCoilModel(ArtworkModelResolver.preferredCover(sheetTarget))
         }
         ModalBottomSheet(
+            modifier = Modifier.safeSheetInsets(),
             onDismissRequest = { actionTarget = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = AmoledBlack,

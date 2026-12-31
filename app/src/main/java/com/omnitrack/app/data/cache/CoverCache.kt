@@ -3,7 +3,9 @@ package com.omnitrack.app.data.cache
 import android.content.Context
 import android.util.LruCache
 import coil3.disk.DiskCache
+import com.omnitrack.app.data.artwork.ArtworkCacheInvalidator
 import com.omnitrack.app.data.artwork.ArtworkModelResolver
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -34,14 +36,39 @@ class CoverCache(private val context: Context) {
     init {
         kotlin.concurrent.thread(name = "CoverCacheIndexInit", isDaemon = true) {
             try {
-                cacheDir.list()?.forEach { name ->
-                    knownCoverHashes.add(name)
+                cacheDir.listFiles()?.forEach { file ->
+                    if (file.isFile && file.length() > 0L) {
+                        knownCoverHashes.add(file.name)
+                    } else if (file.isFile && file.length() == 0L) {
+                        runCatching { file.delete() }
+                    }
                 }
             } catch (_: Exception) {
             } finally {
                 indexInitialized = true
             }
         }
+    }
+
+    /**
+     * Refreshes the in-memory index of permanently cached cover files after a backup restore
+     * writes new files directly into [cacheDir].
+     */
+    fun refreshIndex() {
+        val fresh = HashSet<String>()
+        try {
+            cacheDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.length() > 0L) {
+                    fresh.add(file.name)
+                } else if (file.isFile && file.length() == 0L) {
+                    runCatching { file.delete() }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        knownCoverHashes.clear()
+        knownCoverHashes.addAll(fresh)
+        indexInitialized = true
     }
 
     /**
@@ -59,6 +86,7 @@ class CoverCache(private val context: Context) {
         if (thumbnailUrl.isNullOrBlank()) return false
         val key = hashKey(thumbnailUrl)
         if (indexInitialized) return key in knownCoverHashes
+        if (android.os.Looper.getMainLooper().thread === Thread.currentThread()) return false
         val file = File(cacheDir, key)
         val exists = file.exists() && file.length() > 0
         if (exists) knownCoverHashes.add(key)
@@ -68,7 +96,19 @@ class CoverCache(private val context: Context) {
     fun getCachedCoverFileFast(thumbnailUrl: String?): File? {
         if (thumbnailUrl.isNullOrBlank()) return null
         val key = hashKey(thumbnailUrl)
-        if (indexInitialized && key !in knownCoverHashes) return null
+        if (indexInitialized) {
+            if (key !in knownCoverHashes) return null
+            val file = File(cacheDir, key)
+            if (android.os.Looper.getMainLooper().thread !== Thread.currentThread()) {
+                if (!file.isFile || file.length() <= 0L) {
+                    knownCoverHashes.remove(key)
+                    runCatching { if (file.exists()) file.delete() }
+                    return null
+                }
+            }
+            return file
+        }
+        if (android.os.Looper.getMainLooper().thread === Thread.currentThread()) return null
         val file = File(cacheDir, key)
         return if (file.exists() && file.length() > 0) {
             knownCoverHashes.add(key)
@@ -105,35 +145,83 @@ class CoverCache(private val context: Context) {
      * Decodes with allowHardware=false (ARGB_8888 software bitmap) to prevent compression crashes.
      * Cleans up previous versions and saves with a fresh timestamp for zero-syscall cache busting.
      */
+    private fun decodeBoundedSoftwareBitmap(
+        uri: android.net.Uri,
+        maxDimensionPx: Int = 2560
+    ): android.graphics.Bitmap? {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val decoded = runCatching {
+                val source = android.graphics.ImageDecoder.createSource(context.contentResolver, uri)
+                android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val maxSide = maxOf(w, h)
+                    if (maxSide > maxDimensionPx && w > 0 && h > 0) {
+                        val scale = maxDimensionPx.toFloat() / maxSide.toFloat()
+                        decoder.setTargetSize(
+                            (w * scale).toInt().coerceAtLeast(1),
+                            (h * scale).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            }.getOrNull()
+            if (decoded != null) return decoded
+        }
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            android.graphics.BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        var sampleSize = 1
+        val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+        while (maxSide > 0 && maxSide / sampleSize > maxDimensionPx) {
+            sampleSize *= 2
+        }
+        val options = android.graphics.BitmapFactory.Options().apply {
+            inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+            inSampleSize = sampleSize
+        }
+        return context.contentResolver.openInputStream(uri)?.use { stream ->
+            android.graphics.BitmapFactory.decodeStream(stream, null, options)
+        }
+    }
+
     suspend fun saveCustomCoverUri(mediaId: Long, uri: android.net.Uri): String? = withContext(Dispatchers.IO) {
         try {
-            val inputStream = context.contentResolver.openInputStream(uri) ?: return@withContext null
-            val options = android.graphics.BitmapFactory.Options().apply {
-                inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
-            }
-            val bitmap = android.graphics.BitmapFactory.decodeStream(inputStream, null, options) ?: return@withContext null
-            inputStream.close()
-
-            // Clean up previous custom cover versions
-            customCoverDir.listFiles()?.forEach { file ->
-                if (file.isFile && (file.name.startsWith("${mediaId}_") || file.name == "$mediaId.jpg")) {
-                    file.delete()
-                    ArtworkModelResolver.invalidateLocalPathCache(file.absolutePath)
-                }
-            }
-
-            val timestampedFile = File(customCoverDir, "${mediaId}_cover_${System.currentTimeMillis()}.webp")
+            val bitmap = decodeBoundedSoftwareBitmap(uri) ?: return@withContext null
+            val nonce = UUID.randomUUID().toString().take(8)
+            val timestampedFile = File(customCoverDir, "${mediaId}_cover_${System.currentTimeMillis()}_$nonce.webp")
             timestampedFile.parentFile?.mkdirs()
-            java.io.FileOutputStream(timestampedFile).use { out ->
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    bitmap.compress(android.graphics.Bitmap.CompressFormat.WEBP_LOSSY, 95, out)
-                } else {
-                    @Suppress("DEPRECATION")
-                    bitmap.compress(android.graphics.Bitmap.CompressFormat.WEBP, 95, out)
+            try {
+                java.io.FileOutputStream(timestampedFile).use { out ->
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                        bitmap.compress(android.graphics.Bitmap.CompressFormat.WEBP_LOSSY, 95, out)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        bitmap.compress(android.graphics.Bitmap.CompressFormat.WEBP, 95, out)
+                    }
+                }
+            } finally {
+                bitmap.recycle()
+            }
+            if (!timestampedFile.isFile || timestampedFile.length() <= 0L) {
+                timestampedFile.delete()
+                return@withContext null
+            }
+
+            // Clean up previous custom cover versions after new write succeeds (strictly preserve banners)
+            val deletedPaths = mutableListOf<String>()
+            customCoverDir.listFiles()?.forEach { file ->
+                if (file.isFile &&
+                    file.absolutePath != timestampedFile.absolutePath &&
+                    (file.name.startsWith("${mediaId}_") || file.name == "$mediaId.jpg") &&
+                    !file.name.startsWith("${mediaId}_banner_")
+                ) {
+                    file.delete()
+                    deletedPaths.add(file.absolutePath)
                 }
             }
-            bitmap.recycle()
-            ArtworkModelResolver.invalidateLocalPathCache(timestampedFile.absolutePath)
+            ArtworkCacheInvalidator.invalidate(context, timestampedFile.absolutePath, *deletedPaths.toTypedArray())
             com.omnitrack.app.util.AppLogger.i("CoverCache", "Saved custom cover for media $mediaId -> ${timestampedFile.absolutePath}")
             timestampedFile.absolutePath
         } catch (e: Exception) {
@@ -143,37 +231,58 @@ class CoverCache(private val context: Context) {
     }
 
     /**
-     * Imports a user-selected local banner Uri into covers/custom/ as a widescreen WebP.
+     * Imports a user-selected local banner Uri into covers/custom/ as a widescreen WebP
+     * (falling back to a direct timestamped byte copy if bitmap decoding rejects an exotic format).
      */
     suspend fun saveCustomBannerUri(mediaId: Long, uri: android.net.Uri): String? = withContext(Dispatchers.IO) {
         try {
-            val inputStream = context.contentResolver.openInputStream(uri) ?: return@withContext null
-            val options = android.graphics.BitmapFactory.Options().apply {
-                inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+            val nonce = UUID.randomUUID().toString().take(8)
+            val bitmap = runCatching { decodeBoundedSoftwareBitmap(uri) }.getOrNull()
+            val timestampedFile = if (bitmap != null) {
+                File(customCoverDir, "${mediaId}_banner_${System.currentTimeMillis()}_$nonce.webp").also { dest ->
+                    dest.parentFile?.mkdirs()
+                    try {
+                        java.io.FileOutputStream(dest).use { out ->
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                                bitmap.compress(android.graphics.Bitmap.CompressFormat.WEBP_LOSSY, 95, out)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                bitmap.compress(android.graphics.Bitmap.CompressFormat.WEBP, 95, out)
+                            }
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+            } else {
+                val rawDest = File(customCoverDir, "${mediaId}_banner_${System.currentTimeMillis()}_$nonce.img")
+                rawDest.parentFile?.mkdirs()
+                val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+                    java.io.FileOutputStream(rawDest).use { out -> input.copyTo(out) }
+                } ?: 0L
+                if (copied <= 0L) {
+                    rawDest.delete()
+                    return@withContext null
+                }
+                rawDest
             }
-            val bitmap = android.graphics.BitmapFactory.decodeStream(inputStream, null, options) ?: return@withContext null
-            inputStream.close()
+            if (!timestampedFile.isFile || timestampedFile.length() <= 0L) {
+                timestampedFile.delete()
+                return@withContext null
+            }
 
-            // Clean up previous custom banner versions
+            // Clean up previous custom banner versions after new write succeeds
+            val deletedPaths = mutableListOf<String>()
             customCoverDir.listFiles()?.forEach { file ->
-                if (file.isFile && file.name.startsWith("${mediaId}_banner_")) {
+                if (file.isFile &&
+                    file.absolutePath != timestampedFile.absolutePath &&
+                    file.name.startsWith("${mediaId}_banner_")
+                ) {
                     file.delete()
-                    ArtworkModelResolver.invalidateLocalPathCache(file.absolutePath)
+                    deletedPaths.add(file.absolutePath)
                 }
             }
-
-            val timestampedFile = File(customCoverDir, "${mediaId}_banner_${System.currentTimeMillis()}.webp")
-            timestampedFile.parentFile?.mkdirs()
-            java.io.FileOutputStream(timestampedFile).use { out ->
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    bitmap.compress(android.graphics.Bitmap.CompressFormat.WEBP_LOSSY, 95, out)
-                } else {
-                    @Suppress("DEPRECATION")
-                    bitmap.compress(android.graphics.Bitmap.CompressFormat.WEBP, 95, out)
-                }
-            }
-            bitmap.recycle()
-            ArtworkModelResolver.invalidateLocalPathCache(timestampedFile.absolutePath)
+            ArtworkCacheInvalidator.invalidate(context, timestampedFile.absolutePath, *deletedPaths.toTypedArray())
             com.omnitrack.app.util.AppLogger.i("CoverCache", "Saved custom banner for media $mediaId -> ${timestampedFile.absolutePath}")
             timestampedFile.absolutePath
         } catch (e: Exception) {
@@ -187,11 +296,12 @@ class CoverCache(private val context: Context) {
      * Deletes previous custom cover files for this media item so old files don't accumulate.
      */
     fun setCustomCover(mediaId: Long, inputStream: InputStream): File {
-        // Clean up previous custom cover versions for this item
+        // Clean up previous custom cover versions for this item (strictly preserve any custom banner)
+        val deletedPaths = mutableListOf<String>()
         customCoverDir.listFiles()?.forEach { file ->
-            if (file.isFile && (file.name.startsWith("${mediaId}_") || file.name == "$mediaId.jpg")) {
+            if (file.isFile && (file.name.startsWith("${mediaId}_") || file.name == "$mediaId.jpg") && !file.name.startsWith("${mediaId}_banner_")) {
                 file.delete()
-                ArtworkModelResolver.invalidateLocalPathCache(file.absolutePath)
+                deletedPaths.add(file.absolutePath)
             }
         }
 
@@ -201,7 +311,7 @@ class CoverCache(private val context: Context) {
         timestampedFile.outputStream().use { out ->
             inputStream.copyTo(out)
         }
-        ArtworkModelResolver.invalidateLocalPathCache(timestampedFile.absolutePath)
+        ArtworkCacheInvalidator.invalidate(context, timestampedFile.absolutePath, *deletedPaths.toTypedArray())
         return timestampedFile
     }
 
@@ -255,6 +365,11 @@ class CoverCache(private val context: Context) {
                     input.copyTo(output)
                 }
             }
+            if (!targetFile.isFile || targetFile.length() <= 0L) {
+                targetFile.delete()
+                knownCoverHashes.remove(targetFile.name)
+                return null
+            }
             knownCoverHashes.add(targetFile.name)
             targetFile
         } catch (_: Exception) {
@@ -273,6 +388,11 @@ class CoverCache(private val context: Context) {
             file.parentFile?.mkdirs()
             file.outputStream().use { out ->
                 inputStream.copyTo(out)
+            }
+            if (!file.isFile || file.length() <= 0L) {
+                file.delete()
+                knownCoverHashes.remove(file.name)
+                return null
             }
             knownCoverHashes.add(file.name)
             file

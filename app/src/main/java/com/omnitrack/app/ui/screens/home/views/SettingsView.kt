@@ -46,17 +46,23 @@ import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -82,6 +88,7 @@ import com.omnitrack.app.ui.theme.AccentGold
 import com.omnitrack.app.ui.theme.AmoledBlack
 import com.omnitrack.app.ui.theme.TextPrimary
 import com.omnitrack.app.ui.theme.TextSecondary
+import kotlinx.coroutines.launch
 
 private enum class SettingsSection(val title: String) {
     APPEARANCE("Appearance & Layout"),
@@ -97,6 +104,8 @@ private data class SettingRowEntry(
     val keywords: String,
     val trailingText: String? = null,
     val accentIcon: Boolean = false,
+    val toggleChecked: Boolean? = null,
+    val onToggleChanged: ((Boolean) -> Unit)? = null,
     val onClick: () -> Unit
 )
 
@@ -118,6 +127,7 @@ fun SettingsView(
     onOpenFanficSites: () -> Unit = {},
     onOpenOnboarding: () -> Unit = {},
     onOpenAboutLicenses: () -> Unit = {},
+    searchFocusTrigger: Int = 0,
     scrollState: ScrollState = rememberScrollState(),
     modifier: Modifier = Modifier
 ) {
@@ -125,8 +135,10 @@ fun SettingsView(
     val app = remember(context) { context.applicationContext as com.omnitrack.app.OmniTrackApplication }
     val prefManager = app.preferenceManager
     val tokenManager = app.trackerTokenManager
+    val coroutineScope = rememberCoroutineScope()
     val presentationSettings by prefManager.presentationSettings.collectAsState(initial = PresentationSettings())
     val perfSettings by prefManager.performanceSettings.collectAsState(initial = PerformanceSettings())
+    val checkUpdatesOnStartup by prefManager.checkUpdatesOnStartup.collectAsState(initial = true)
     val alertSettings by prefManager.releaseAlertSettings.collectAsState(
         initial = com.omnitrack.app.data.preferences.ReleaseAlertSettings()
     )
@@ -153,6 +165,18 @@ fun SettingsView(
     }
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val searchFocusRequester = remember { FocusRequester() }
+    BackHandler(enabled = searchQuery.isNotEmpty()) {
+        searchQuery = ""
+        focusManager.clearFocus(force = true)
+    }
+    LaunchedEffect(searchFocusTrigger) {
+        if (searchFocusTrigger > 0) {
+            kotlinx.coroutines.delay(60L)
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
     var showApiConfigSheet by remember { mutableStateOf(false) }
     var showBackupRestoreSheet by remember { mutableStateOf(false) }
     var showTrackerAccountsSheet by remember { mutableStateOf(false) }
@@ -236,8 +260,16 @@ fun SettingsView(
             icon = Icons.Default.NotificationsActive,
             title = "Release Alerts (Discord / Telegram)",
             keywords = "release alerts notifications discord webhook telegram bot episode drop",
-            trailingText = if (alertSettings.enabled) "Active" else null,
-            accentIcon = alertSettings.enabled,
+            trailingText = when {
+                !alertSettings.enabled -> null
+                alertSettings.discordWebhookUrl.isNotBlank() ||
+                    (alertSettings.telegramBotToken.isNotBlank() && alertSettings.telegramChatId.isNotBlank()) -> "Active"
+                else -> "Needs setup"
+            },
+            accentIcon = alertSettings.enabled && (
+                alertSettings.discordWebhookUrl.isNotBlank() ||
+                    (alertSettings.telegramBotToken.isNotBlank() && alertSettings.telegramChatId.isNotBlank())
+                ),
             onClick = { showReleaseAlertsSheet = true }
         )
     )
@@ -290,6 +322,18 @@ fun SettingsView(
             onClick = onCheckUpdate
         ),
         SettingRowEntry(
+            icon = Icons.Default.SystemUpdate,
+            title = "Check for Updates on Startup",
+            keywords = "update startup launch auto check automatic version release disable enable",
+            toggleChecked = checkUpdatesOnStartup,
+            onToggleChanged = { enabled ->
+                coroutineScope.launch { prefManager.setCheckUpdatesOnStartup(enabled) }
+            },
+            onClick = {
+                coroutineScope.launch { prefManager.setCheckUpdatesOnStartup(!checkUpdatesOnStartup) }
+            }
+        ),
+        SettingRowEntry(
             icon = Icons.Default.AutoAwesome,
             title = "Welcome Guide & Tutorial",
             keywords = "welcome onboarding tutorial guide setup getting started help",
@@ -314,6 +358,43 @@ fun SettingsView(
         )
     }
 
+    val deepCatalog = remember(
+        onOpenHomeCustomizer,
+        onOpenDiscoverCustomizer,
+        onNavigateToVisualPresentation,
+        onNavigateToDetailsPageLayout,
+        onNavigateToArtworkPriority,
+        onNavigateToManageCategories,
+        onOpenFanficSites,
+        onNavigateToExternalApps,
+        onNavigateToLocalBooks,
+        onNavigateToChimanewBridge,
+        onNavigateToCatalogAddons,
+        onOpenDiagnostics
+    ) {
+        buildDeepSettingsSearchCatalog(
+            onOpenHomeCustomizer = onOpenHomeCustomizer,
+            onOpenDiscoverCustomizer = onOpenDiscoverCustomizer,
+            onNavigateToVisualPresentation = onNavigateToVisualPresentation,
+            onNavigateToDetailsPageLayout = onNavigateToDetailsPageLayout,
+            onOpenPosterCustomization = { showPosterCustomizationSheet = true },
+            onNavigateToArtworkPriority = onNavigateToArtworkPriority,
+            onOpenEpisodeLayout = { showEpisodeLayoutSheet = true },
+            onOpenTrackerAccounts = { showTrackerAccountsSheet = true },
+            onNavigateToManageCategories = onNavigateToManageCategories,
+            onOpenFanficSites = onOpenFanficSites,
+            onOpenReleaseAlerts = { showReleaseAlertsSheet = true },
+            onOpenBackupRestore = { showBackupRestoreSheet = true },
+            onOpenApiConfig = { showApiConfigSheet = true },
+            onNavigateToExternalApps = onNavigateToExternalApps,
+            onNavigateToLocalBooks = onNavigateToLocalBooks,
+            onNavigateToChimanewBridge = onNavigateToChimanewBridge,
+            onNavigateToCatalogAddons = onNavigateToCatalogAddons,
+            onOpenPerformanceSheet = { showPerformanceSheet = true },
+            onOpenDiagnostics = onOpenDiagnostics
+        )
+    }
+
     val q = searchQuery.trim()
     val visibleGroups = remember(q, allSections) {
         if (q.isEmpty()) allSections
@@ -323,6 +404,16 @@ fun SettingsView(
                     row.keywords.contains(q, ignoreCase = true)
             }
             if (matched.isNotEmpty()) header to matched else null
+        }
+    }
+    val matchedDeepSettings = remember(q, deepCatalog) {
+        if (q.isEmpty()) emptyList()
+        else {
+            val tokens = q.lowercase().split(" ").filter { it.isNotBlank() }
+            deepCatalog.filter { entry ->
+                val haystack = "${entry.title} ${entry.sectionBreadcrumb} ${entry.keywords}".lowercase()
+                tokens.all { tok -> haystack.contains(tok) }
+            }
         }
     }
 
@@ -374,7 +465,9 @@ fun SettingsView(
                     singleLine = true,
                     textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
                     cursorBrush = SolidColor(AccentGold),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(searchFocusRequester)
                 )
                 if (searchQuery.isEmpty()) {
                     Text(
@@ -396,8 +489,8 @@ fun SettingsView(
             }
         }
 
-        // Body: Hairline-separated category groups directly on the main Settings page
-        if (visibleGroups.isEmpty()) {
+        // Body: Hairline-separated category groups + direct deep-setting jumps when searching
+        if (visibleGroups.isEmpty() && matchedDeepSettings.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -411,6 +504,12 @@ fun SettingsView(
                 )
             }
         } else {
+            if (matchedDeepSettings.isNotEmpty()) {
+                SettingsDeepMatchesGroup(
+                    title = "DIRECT SETTING MATCHES",
+                    matches = matchedDeepSettings
+                )
+            }
             visibleGroups.forEach { (sectionTitle, rows) ->
                 SettingsHairlineGroup(
                     title = sectionTitle,
@@ -418,11 +517,12 @@ fun SettingsView(
                 )
             }
             if (q.isEmpty()) {
-                Box(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 18.dp, bottom = 12.dp),
-                    contentAlignment = Alignment.Center
+                    horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
@@ -437,6 +537,23 @@ fun SettingsView(
                         Icon(
                             imageVector = com.omnitrack.app.ui.components.DiscordClydeIcon,
                             contentDescription = "Join Discord",
+                            tint = AccentGold,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .clickable {
+                                com.omnitrack.app.ui.components.openGitHubRepo(context)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = com.omnitrack.app.ui.components.GitHubMarkIcon,
+                            contentDescription = "Open GitHub",
                             tint = AccentGold,
                             modifier = Modifier.size(22.dp)
                         )
@@ -510,11 +627,12 @@ private fun SettingsHairlineGroup(
             modifier = Modifier.padding(bottom = 6.dp)
         )
         rows.forEach { row ->
+            val isToggleRow = row.toggleChecked != null && row.onToggleChanged != null
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = row.onClick)
-                    .padding(vertical = 13.dp),
+                    .padding(vertical = if (isToggleRow) 7.dp else 13.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -535,15 +653,89 @@ private fun SettingsHairlineGroup(
                     modifier = Modifier.weight(1f)
                 )
 
-                if (!row.trailingText.isNullOrBlank()) {
-                    Text(
-                        text = row.trailingText,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = AccentGold
+                if (isToggleRow) {
+                    Switch(
+                        checked = row.toggleChecked == true,
+                        onCheckedChange = { row.onToggleChanged?.invoke(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = AmoledBlack,
+                            checkedTrackColor = AccentGold,
+                            uncheckedThumbColor = TextSecondary,
+                            uncheckedTrackColor = Color.White.copy(alpha = 0.10f)
+                        )
+                    )
+                } else {
+                    if (!row.trailingText.isNullOrBlank()) {
+                        Text(
+                            text = row.trailingText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentGold
+                        )
+                    }
+
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = TextSecondary.copy(alpha = 0.45f),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
+            }
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.08f),
+                thickness = 0.6.dp
+            )
+        }
+    }
+}
 
+@Composable
+private fun SettingsDeepMatchesGroup(
+    title: String,
+    matches: List<DeepSettingSearchItem>
+) {
+    Column {
+        Text(
+            text = title,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = AccentGold.copy(alpha = 0.88f),
+            letterSpacing = 1.sp,
+            modifier = Modifier.padding(bottom = 6.dp)
+        )
+        matches.forEach { item ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = item.onClick)
+                    .padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = item.icon,
+                    contentDescription = null,
+                    tint = AccentGold,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.title,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = item.sectionBreadcrumb,
+                        fontSize = 11.5.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Icon(
                     imageVector = Icons.Default.ChevronRight,
                     contentDescription = null,

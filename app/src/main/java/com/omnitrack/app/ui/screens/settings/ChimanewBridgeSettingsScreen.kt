@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -31,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -56,6 +58,7 @@ import com.omnitrack.app.data.launcher.ExternalAppLauncher
 import com.omnitrack.app.data.model.MediaType
 import com.omnitrack.app.data.model.TrackingStatus
 import com.omnitrack.app.data.preferences.ChimanewBridgeSettings
+import com.omnitrack.app.data.sync.GlobalSyncStatusManager
 import com.omnitrack.app.ui.screens.detail.components.UntrackedChimanewSheet
 import com.omnitrack.app.ui.theme.AccentGold
 import com.omnitrack.app.ui.theme.AccentJade
@@ -80,10 +83,29 @@ fun ChimanewBridgeSettingsScreen(
     val scope = rememberCoroutineScope()
 
     val settings by prefManager.chimanewBridgeSettings.collectAsState(initial = ChimanewBridgeSettings())
+    val dismissedChimanewIds by prefManager.dismissedChimanewMangaIds.collectAsState(initial = emptySet())
     val isInstalled = remember(context) { ExternalAppLauncher.findInstalledChimanewPackage(context) != null }
-    var isSyncing by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var untrackedEntries by remember { mutableStateOf(ChimanewBridgeManager.loadUntrackedEntries(context)) }
+    val globalTasks by GlobalSyncStatusManager.activeTasks.collectAsState()
+    val globalResults by GlobalSyncStatusManager.lastResults.collectAsState()
+    val activeSyncTask = globalTasks.firstOrNull { it.id == "chimanew_sync" || it.id == "chimanew_tachibk" }
+    val isSyncing = activeSyncTask != null
+    val latestFinishedResult = listOfNotNull(
+        globalResults["chimanew_sync"],
+        globalResults["chimanew_tachibk"]
+    ).maxByOrNull { it.finishedAtMs }
+    val liveStatusMessage = activeSyncTask?.detail ?: latestFinishedResult?.message
+    var statusMessage by remember(liveStatusMessage) { mutableStateOf(liveStatusMessage) }
+    var untrackedEntries by remember { mutableStateOf<List<UntrackedChimanewEntry>>(emptyList()) }
+    LaunchedEffect(
+        isSyncing,
+        settings.lastSyncedMs,
+        globalResults["chimanew_sync"]?.finishedAtMs,
+        globalResults["chimanew_tachibk"]?.finishedAtMs
+    ) {
+        if (!isSyncing) {
+            untrackedEntries = withContext(Dispatchers.IO) { ChimanewBridgeManager.loadUntrackedEntries(context) }
+        }
+    }
     var showUntrackedSheet by remember { mutableStateOf(false) }
     var showTutorialSheet by remember { mutableStateOf(false) }
     var checkedFirstTutorial by remember { mutableStateOf(false) }
@@ -101,21 +123,62 @@ fun ChimanewBridgeSettingsScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            isSyncing = true
-            statusMessage = "Importing .tachibk backup..."
-            val res = ChimanewBridgeManager.importTachibkBackup(context, uri, repository, prefManager)
+        val appCtx = context.applicationContext
+        statusMessage = "Importing .tachibk backup..."
+        GlobalSyncStatusManager.launchTask(
+            id = "chimanew_tachibk",
+            label = "Chimanew Backup",
+            initialDetail = "Importing .tachibk backup...",
+            toastContext = appCtx
+        ) {
+            val res = ChimanewBridgeManager.importTachibkBackup(appCtx, uri, repository, prefManager)
             res.fold(
                 onSuccess = { report ->
-                    untrackedEntries = ChimanewBridgeManager.loadUntrackedEntries(context)
-                    statusMessage = "Synced ${report.syncedManga} manga (${report.updatedChapters} chapters updated)"
-                    Toast.makeText(context, statusMessage, Toast.LENGTH_SHORT).show()
+                    val msg = ChimanewBridgeManager.formatSyncSummary(report, sourceWord = "backup")
+                    com.omnitrack.app.data.sync.GlobalSyncResult(
+                        taskId = "chimanew_tachibk",
+                        message = msg,
+                        isError = false
+                    )
                 },
                 onFailure = { err ->
-                    statusMessage = err.message ?: "Import failed"
+                    com.omnitrack.app.data.sync.GlobalSyncResult(
+                        taskId = "chimanew_tachibk",
+                        message = err.message ?: "Import failed",
+                        isError = true
+                    )
                 }
             )
-            isSyncing = false
+        }
+    }
+
+    fun triggerBackgroundChimanewSync() {
+        val appCtx = context.applicationContext
+        statusMessage = "Syncing with Chimanew..."
+        GlobalSyncStatusManager.launchTask(
+            id = "chimanew_sync",
+            label = "Chimanew Sync",
+            initialDetail = "Syncing with Chimanew...",
+            toastContext = appCtx
+        ) {
+            val res = ChimanewBridgeManager.syncFromInstalledChimanew(appCtx, repository, prefManager)
+            res.fold(
+                onSuccess = { report ->
+                    val msg = ChimanewBridgeManager.formatSyncSummary(report, sourceWord = "Chimanew")
+                    com.omnitrack.app.data.sync.GlobalSyncResult(
+                        taskId = "chimanew_sync",
+                        message = msg,
+                        isError = false
+                    )
+                },
+                onFailure = { err ->
+                    com.omnitrack.app.data.sync.GlobalSyncResult(
+                        taskId = "chimanew_sync",
+                        message = err.message ?: "Could not sync",
+                        isError = true
+                    )
+                }
+            )
         }
     }
 
@@ -137,7 +200,7 @@ fun ChimanewBridgeSettingsScreen(
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
             }
             Text(
-                text = "Chimanew Live Bridge",
+                text = "Chimanew Live Bridge (Beta)",
                 color = TextPrimary,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
@@ -157,23 +220,7 @@ fun ChimanewBridgeSettingsScreen(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color.White.copy(alpha = 0.08f))
-                    .clickable(enabled = !isSyncing) {
-                        scope.launch {
-                            isSyncing = true
-                            statusMessage = "Syncing with Chimanew..."
-                            val res = ChimanewBridgeManager.syncFromInstalledChimanew(context, repository, prefManager)
-                            res.fold(
-                                onSuccess = { report ->
-                                    untrackedEntries = ChimanewBridgeManager.loadUntrackedEntries(context)
-                                    statusMessage = "Synced ${report.syncedManga} manga (${report.updatedChapters} chapters updated)"
-                                },
-                                onFailure = { err ->
-                                    statusMessage = err.message ?: "Could not sync"
-                                }
-                            )
-                            isSyncing = false
-                        }
-                    }
+                    .clickable(enabled = !isSyncing) { triggerBackgroundChimanewSync() }
                     .padding(horizontal = 12.dp, vertical = 7.dp)
             ) {
                 if (isSyncing) {
@@ -230,23 +277,7 @@ fun ChimanewBridgeSettingsScreen(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
-                            .clickable(enabled = !isSyncing) {
-                                scope.launch {
-                                    isSyncing = true
-                                    statusMessage = "Syncing with Chimanew..."
-                                    val res = ChimanewBridgeManager.syncFromInstalledChimanew(context, repository, prefManager)
-                                    res.fold(
-                                        onSuccess = { report ->
-                                            untrackedEntries = ChimanewBridgeManager.loadUntrackedEntries(context)
-                                            statusMessage = "Synced ${report.syncedManga} manga (${report.updatedChapters} chapters updated)"
-                                        },
-                                        onFailure = { err ->
-                                            statusMessage = err.message ?: "Could not sync"
-                                        }
-                                    )
-                                    isSyncing = false
-                                }
-                            }
+                            .clickable(enabled = !isSyncing) { triggerBackgroundChimanewSync() }
                             .padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                 }
@@ -303,6 +334,81 @@ fun ChimanewBridgeSettingsScreen(
                 )
             }
             HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.5.dp)
+
+            // Prominent Unlinked & Skipped Review rows right below Connection so they are never hidden at the bottom
+            if (untrackedEntries.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showUntrackedSheet = true }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Unlinked in OmniTrack (${untrackedEntries.size})",
+                            color = TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Titles in Chimanew waiting for manual linking, adding, or skipping",
+                            color = AccentGold,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(AccentGold.copy(alpha = 0.16f))
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text("Review", color = AccentGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.5.dp)
+            }
+
+            if (dismissedChimanewIds.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !isSyncing) {
+                            scope.launch {
+                                prefManager.clearDismissedChimanewMangaIds()
+                                Toast.makeText(context, "Restored skipped Chimanew titles — re-syncing...", Toast.LENGTH_SHORT).show()
+                                triggerBackgroundChimanewSync()
+                            }
+                        }
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Skipped Chimanew Titles (${dismissedChimanewIds.size})",
+                            color = TextPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "Hidden from Unlinked review — tap Restore to show and link them",
+                            color = TextMuted,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        Text("Restore", color = AccentGold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.5.dp)
+            }
 
             // Sync Options
             Text(
@@ -366,21 +472,38 @@ fun ChimanewBridgeSettingsScreen(
                 modifier = Modifier.padding(horizontal = 20.dp)
             )
 
+            BridgeToggleRow(
+                title = "Auto-Add New Chimanew Titles",
+                checked = settings.autoImportNewChimanewTitles,
+                onCheckedChange = { on ->
+                    scope.launch { prefManager.updateChimanewBridgeSettings { it.copy(autoImportNewChimanewTitles = on) } }
+                }
+            )
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.08f),
+                thickness = 0.5.dp,
+                modifier = Modifier.padding(horizontal = 20.dp)
+            )
+
+            BridgeToggleRow(
+                title = "Auto-Match by Title Name",
+                subtitle = "Off keeps no-tracker manga in Unlinked for manual matching with cover preview",
+                checked = settings.autoMatchByNameOnly,
+                onCheckedChange = { on ->
+                    scope.launch { prefManager.updateChimanewBridgeSettings { it.copy(autoMatchByNameOnly = on) } }
+                }
+            )
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.08f),
+                thickness = 0.5.dp,
+                modifier = Modifier.padding(horizontal = 20.dp)
+            )
+
+            var showResetRememberedConfirm by remember { mutableStateOf(false) }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
-                        scope.launch {
-                            val cleared = ChimanewBridgeManager.resetAllRememberedSources(repository)
-                            val msg = if (cleared > 0) {
-                                "Reset remembered Chimanew source on $cleared ${if (cleared == 1) "entry" else "entries"}"
-                            } else {
-                                "No remembered Chimanew sources to reset"
-                            }
-                            statusMessage = msg
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                    .clickable { showResetRememberedConfirm = true }
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -399,42 +522,41 @@ fun ChimanewBridgeSettingsScreen(
                     )
                 }
             }
-            HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.5.dp)
-
-            // Untracked Entries Review (shown whenever unmatched Chimanew entries exist)
-            if (untrackedEntries.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showUntrackedSheet = true }
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Unlinked in OmniTrack (${untrackedEntries.size})",
-                            color = TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = "Titles in Chimanew not yet matched to an entry in your OmniTrack library",
-                            color = AccentGold,
-                            fontSize = 12.sp
-                        )
+            if (showResetRememberedConfirm) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { showResetRememberedConfirm = false },
+                    containerColor = AmoledBlack,
+                    titleContentColor = TextPrimary,
+                    textContentColor = TextSecondary,
+                    title = { Text("Reset Remembered Sources?") },
+                    text = {
+                        Text("This clears the remembered Chimanew manga link across all entries in your library. The next sync will re-match entries automatically.")
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                showResetRememberedConfirm = false
+                                scope.launch {
+                                    val cleared = ChimanewBridgeManager.resetAllRememberedSources(repository)
+                                    val msg = if (cleared > 0) {
+                                        "Reset remembered Chimanew source on $cleared ${if (cleared == 1) "entry" else "entries"}"
+                                    } else {
+                                        "No remembered Chimanew sources to reset"
+                                    }
+                                    statusMessage = msg
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        ) { Text("Reset", color = AccentGold) }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { showResetRememberedConfirm = false }) {
+                            Text("Cancel", color = TextSecondary)
+                        }
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .padding(horizontal = 10.dp, vertical = 7.dp)
-                    ) {
-                        Text("Review", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.5.dp)
+                )
             }
+            HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.5.dp)
 
             // Cross-device backup import
             Text(
@@ -456,19 +578,13 @@ fun ChimanewBridgeSettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Import Chimanew Backup (.tachibk)",
-                        color = TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "Pick from device or Google Drive",
-                        color = TextMuted,
-                        fontSize = 12.sp
-                    )
-                }
+                Text(
+                    text = "Import Chimanew Backup (.tachibk)",
+                    color = TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -577,10 +693,17 @@ fun ChimanewBridgeSettingsScreen(
                 }
             },
             onSkip = { entry ->
-                ChimanewBridgeManager.removeUntrackedEntry(context, entry.title, entry.chimanewMangaId)
-                val remaining = ChimanewBridgeManager.loadUntrackedEntries(context)
-                untrackedEntries = remaining
-                if (remaining.isEmpty()) showUntrackedSheet = false
+                scope.launch(Dispatchers.IO) {
+                    if (entry.chimanewMangaId > 0L) {
+                        prefManager.addDismissedChimanewMangaId(entry.chimanewMangaId)
+                    }
+                    ChimanewBridgeManager.removeUntrackedEntry(context, entry.title, entry.chimanewMangaId)
+                    val remaining = ChimanewBridgeManager.loadUntrackedEntries(context)
+                    withContext(Dispatchers.Main) {
+                        untrackedEntries = remaining
+                        if (remaining.isEmpty()) showUntrackedSheet = false
+                    }
+                }
             },
             onDismiss = { showUntrackedSheet = false }
         )
@@ -606,7 +729,8 @@ fun ChimanewBridgeSettingsScreen(
 private fun BridgeToggleRow(
     title: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null
 ) {
     Row(
         modifier = Modifier
@@ -615,13 +739,23 @@ private fun BridgeToggleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(
-            text = title,
-            color = TextPrimary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f).padding(end = 12.dp)
-        )
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                color = TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = TextMuted,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+        }
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,

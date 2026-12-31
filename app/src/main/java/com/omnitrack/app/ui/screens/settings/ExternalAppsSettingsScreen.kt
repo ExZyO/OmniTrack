@@ -1,5 +1,7 @@
 package com.omnitrack.app.ui.screens.settings
 
+import com.omnitrack.app.ui.components.safeSheetInsets
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -157,7 +159,7 @@ fun ExternalAppsSettingsScreen(
 
             ExternalAppRow(
                 icon = Icons.Default.AutoStories,
-                title = "Local Books & Moon+ Reader",
+                title = "Local Books, Reader & Audiobooks (Beta)",
                 subtitle = localBooksSubtitle,
                 dotColor = if (localBooksActive) AccentGold else null,
                 subtitleColor = if (localBooksActive) TextSecondary else TextMuted,
@@ -171,7 +173,7 @@ fun ExternalAppsSettingsScreen(
 
             ExternalAppRow(
                 icon = Icons.Default.SyncAlt,
-                title = "Chimanew Live Bridge",
+                title = "Chimanew Live Bridge (Beta)",
                 subtitle = chimanewSubtitle,
                 dotColor = when {
                     hasChimanewStartupErr -> Color(0xFFF59E0B)
@@ -207,8 +209,7 @@ fun ExternalAppsSettingsScreen(
             )
 
             ExternalTutorialLinkRow(
-                title = "How to link Moon+ Reader Pro",
-                subtitle = "3-step guide for folders, backups & shelves",
+                title = "How to link Moon+ Reader Pro (Alpha)",
                 onClick = { showMoonTutorial = true }
             )
             HorizontalDivider(
@@ -219,7 +220,6 @@ fun ExternalAppsSettingsScreen(
 
             ExternalTutorialLinkRow(
                 title = "How to link Chimanew",
-                subtitle = "Live bridge, backup import & switching sources",
                 onClick = { showChimanewTutorial = true }
             )
             HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.5.dp)
@@ -307,7 +307,7 @@ private fun ExternalAppRow(
 @Composable
 private fun ExternalTutorialLinkRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     onClick: () -> Unit
 ) {
     Row(
@@ -325,12 +325,14 @@ private fun ExternalTutorialLinkRow(
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                color = TextMuted,
-                fontSize = 12.sp
-            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = TextMuted,
+                    fontSize = 12.sp
+                )
+            }
         }
         Icon(
             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -390,6 +392,7 @@ private fun SimpleSetupTutorialSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
+        modifier = Modifier.safeSheetInsets(),
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = AmoledBlack,

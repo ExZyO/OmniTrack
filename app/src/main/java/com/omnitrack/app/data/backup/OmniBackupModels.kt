@@ -1,5 +1,6 @@
 package com.omnitrack.app.data.backup
 
+import com.omnitrack.app.data.db.entity.AudiobookBookmarkEntity
 import com.omnitrack.app.data.db.entity.BookEntryEntity
 import com.omnitrack.app.data.db.entity.BookQuoteEntity
 import com.omnitrack.app.data.db.entity.CategoryEntity
@@ -9,7 +10,13 @@ import com.omnitrack.app.data.db.entity.FanficChapterEntity
 import com.omnitrack.app.data.db.entity.GameEntryEntity
 import com.omnitrack.app.data.db.entity.LibraryGroupEntity
 import com.omnitrack.app.data.db.entity.LibraryGroupItemEntity
+import com.omnitrack.app.data.db.entity.LocalAudiobookEntity
 import com.omnitrack.app.data.db.entity.LocalEpubFileEntity
+import com.omnitrack.app.data.db.entity.ReaderBookmarkEntity
+import com.omnitrack.app.data.db.entity.ReaderHighlightEntity
+import com.omnitrack.app.data.db.entity.ReaderPendingPositionEntity
+import com.omnitrack.app.data.db.entity.ReaderReplaceRuleEntity
+import com.omnitrack.app.data.db.entity.ReaderSessionEntity
 import com.omnitrack.app.data.db.entity.MediaItemEntity
 import com.omnitrack.app.data.db.entity.SeasonMetaEntity
 import com.omnitrack.app.data.db.entity.SyncQueueEntity
@@ -26,6 +33,12 @@ data class BackupModuleOptions(
     val includeCustomArtwork: Boolean = true,
     val includeCachedCovers: Boolean = false
 )
+
+/** Restore policy is intentionally separate from the backup manifest module selection. */
+enum class BackupRestoreMode {
+    MERGE,
+    REPLACE
+}
 
 data class BackupInspectionResult(
     val valid: Boolean,
@@ -68,7 +81,8 @@ data class OmniBackupManifest(
     val credentialsCount: Int = 0,
     val customArtworkCount: Int = 0,
     val cachedArtworkCount: Int = 0,
-    val includedModules: BackupModuleOptions? = null
+    val includedModules: BackupModuleOptions? = null,
+    val credentialsRequirePassword: Boolean? = null
 )
 
 @Serializable
@@ -86,7 +100,14 @@ data class OmniDatabaseDump(
     val seasonMeta: List<SeasonMetaEntity> = emptyList(),
     val libraryGroups: List<LibraryGroupEntity> = emptyList(),
     val libraryGroupItems: List<LibraryGroupItemEntity> = emptyList(),
-    val localEpubFiles: List<LocalEpubFileEntity> = emptyList()
+    val localEpubFiles: List<LocalEpubFileEntity> = emptyList(),
+    val readerBookmarks: List<ReaderBookmarkEntity> = emptyList(),
+    val readerHighlights: List<ReaderHighlightEntity> = emptyList(),
+    val readerSessions: List<ReaderSessionEntity> = emptyList(),
+    val readerReplaceRules: List<ReaderReplaceRuleEntity> = emptyList(),
+    val readerPendingPositions: List<ReaderPendingPositionEntity> = emptyList(),
+    val localAudiobooks: List<LocalAudiobookEntity> = emptyList(),
+    val audiobookBookmarks: List<AudiobookBookmarkEntity> = emptyList()
 )
 
 @Serializable

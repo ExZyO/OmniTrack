@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.RemoveDone
 import androidx.compose.material.icons.filled.SelectAll
@@ -46,6 +47,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +86,7 @@ fun MultiSelectTopBar(
     onInvertSelection: () -> Unit,
     onClearSelection: () -> Unit = {},
     onExitMultiSelect: () -> Unit,
+    subtitle: String? = null,
     modifier: Modifier = Modifier
 ) {
     val allSelected = totalCount > 0 && selectedCount >= totalCount
@@ -101,7 +104,8 @@ fun MultiSelectTopBar(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
             ) {
                 IconButton(
                     onClick = onExitMultiSelect,
@@ -114,12 +118,23 @@ fun MultiSelectTopBar(
                         modifier = Modifier.size(22.dp)
                     )
                 }
-                Text(
-                    text = "$selectedCount",
-                    color = TextPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Column {
+                    Text(
+                        text = "$selectedCount",
+                        color = TextPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
 
             Row(
@@ -179,8 +194,11 @@ fun MultiSelectBottomActionDock(
     onOpenDetails: (() -> Unit)? = null,
     onCustomizeArtwork: (() -> Unit)? = null,
     onUnlinkOnlineMetadata: (() -> Unit)? = null,
+    isSelectionPinned: Boolean = false,
+    onTogglePin: (() -> Unit)? = null,
     singleMediaType: MediaType? = null,
     isInline: Boolean = false,
+    groupsOnlyMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var showStatusSheet by remember { mutableStateOf(false) }
@@ -199,7 +217,35 @@ fun MultiSelectBottomActionDock(
             thickness = 0.6.dp
         )
 
-        if (!isFullDock) {
+        if (groupsOnlyMode && (onDeleteSelected != null || onTogglePin != null)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onTogglePin != null) {
+                    FlushBottomBarAction(
+                        icon = Icons.Default.PushPin,
+                        label = if (isSelectionPinned) "Unpin" else "Pin",
+                        tint = AccentGold,
+                        enabled = enabled,
+                        onClick = onTogglePin,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (onDeleteSelected != null) {
+                    FlushBottomBarAction(
+                        icon = Icons.Default.DeleteOutline,
+                        label = "Delete Groups",
+                        tint = Color(0xFFF87171),
+                        enabled = enabled,
+                        onClick = onDeleteSelected,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        } else if (!isFullDock) {
             // Inline 2-action strip for Episode / Fanfic Chapter multi-select
             Row(
                 modifier = Modifier
@@ -309,6 +355,7 @@ fun MultiSelectBottomActionDock(
     // Pure #000000 Frameless Status Bottom Sheet
     if (showStatusSheet && onSetStatus != null) {
         ModalBottomSheet(
+            modifier = Modifier.safeSheetInsets(),
             onDismissRequest = { showStatusSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = AmoledBlack,
@@ -375,6 +422,7 @@ fun MultiSelectBottomActionDock(
     // Pure #000000 Frameless More Actions Bottom Sheet
     if (showMoreSheet) {
         ModalBottomSheet(
+            modifier = Modifier.safeSheetInsets(),
             onDismissRequest = { showMoreSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = AmoledBlack,
@@ -404,6 +452,19 @@ fun MultiSelectBottomActionDock(
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.height(6.dp))
+
+                if (onTogglePin != null) {
+                    SheetActionRow(
+                        icon = Icons.Default.PushPin,
+                        label = if (isSelectionPinned) "Unpin Selected" else "Pin to Top",
+                        tint = AccentGold,
+                        onClick = {
+                            showMoreSheet = false
+                            onTogglePin()
+                        }
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.6.dp)
+                }
 
                 if (selectedCount == 1 && onOpenDetails != null) {
                     SheetActionRow(
@@ -597,12 +658,13 @@ fun MultiSelectCategoriesSheet(
     categories: List<CategoryEntity>,
     categoryAssignments: Map<Long, Set<Long>>,
     onCreateCategory: (String) -> Unit,
+    onCreateCategoryWithId: ((String, (Long) -> Unit) -> Unit)? = null,
     onApplyChanges: (addIds: Set<Long>, removeIds: Set<Long>) -> Unit,
     onOpenManageCategories: () -> Unit,
     onDismiss: () -> Unit
 ) {
     // 0 = Unchecked, 1 = Checked, 2 = Partial (unchanged)
-    val states = remember(selectedMediaIds, categories, categoryAssignments) {
+    val states = remember(selectedMediaIds, categoryAssignments) {
         val map = mutableStateMapOf<Long, Int>()
         categories.forEach { cat ->
             val withCat = selectedMediaIds.count { id -> cat.id in categoryAssignments[id].orEmpty() }
@@ -614,10 +676,24 @@ fun MultiSelectCategoriesSheet(
         }
         map
     }
+    LaunchedEffect(categories) {
+        categories.forEach { cat ->
+            if (!states.containsKey(cat.id)) {
+                val withCat = selectedMediaIds.count { id -> cat.id in categoryAssignments[id].orEmpty() }
+                states[cat.id] = when {
+                    withCat == 0 -> 0
+                    withCat == selectedMediaIds.size && selectedMediaIds.isNotEmpty() -> 1
+                    else -> 2
+                }
+            }
+        }
+    }
     var showNewInput by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
 
     ModalBottomSheet(
+
+        modifier = Modifier.safeSheetInsets(),
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = AmoledBlack,
@@ -759,7 +835,14 @@ fun MultiSelectCategoriesSheet(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .clickable(enabled = newName.trim().isNotEmpty()) {
-                                onCreateCategory(newName.trim())
+                                val trimmed = newName.trim()
+                                if (onCreateCategoryWithId != null) {
+                                    onCreateCategoryWithId(trimmed) { createdId ->
+                                        if (createdId > 0L) states[createdId] = 1
+                                    }
+                                } else {
+                                    onCreateCategory(trimmed)
+                                }
                                 newName = ""
                                 showNewInput = false
                             }
@@ -807,8 +890,19 @@ fun MultiSelectCategoriesSheet(
                             .clickable {
                                 val addIds = states.filterValues { it == 1 }.keys.toSet()
                                 val removeIds = states.filterValues { it == 0 }.keys.toSet()
-                                onApplyChanges(addIds, removeIds)
-                                onDismiss()
+                                val pendingName = newName.trim()
+                                if (showNewInput && pendingName.isNotEmpty() && onCreateCategoryWithId != null) {
+                                    onCreateCategoryWithId(pendingName) { createdId ->
+                                        val mergedAdd = if (createdId > 0L) addIds + createdId else addIds
+                                        onApplyChanges(mergedAdd, removeIds)
+                                    }
+                                    newName = ""
+                                    showNewInput = false
+                                    onDismiss()
+                                } else {
+                                    onApplyChanges(addIds, removeIds)
+                                    onDismiss()
+                                }
                             }
                             .padding(horizontal = 18.dp, vertical = 9.dp)
                     ) {

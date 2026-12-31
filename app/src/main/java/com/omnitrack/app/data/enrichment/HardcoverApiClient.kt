@@ -47,7 +47,8 @@ data class HardcoverBookDetails(
     val moods: List<String> = emptyList(),
     val genres: List<String> = emptyList(),
     val contentWarnings: List<String> = emptyList(),
-    val isbn13: String? = null
+    val isbn13: String? = null,
+    val editionCoverUrls: List<String> = emptyList()
 )
 
 data class HardcoverUserBookRecord(
@@ -314,6 +315,7 @@ class HardcoverApiClient(
                   books(where: {id: {_eq: ${'$'}id}}, limit: 1) {
                     id title slug pages audio_seconds release_year rating ratings_count description
                     image { url }
+                    editions(limit: 12) { image { url } }
                     contributions(limit: 3) { author { name } }
                     book_series(limit: 1) { position series { name books_count } }
                     cached_tags
@@ -344,6 +346,7 @@ class HardcoverApiClient(
                   books(where: {id: {_in: ${'$'}ids}}) {
                     id title slug pages audio_seconds release_year rating ratings_count description
                     image { url }
+                    editions(limit: 12) { image { url } }
                     contributions(limit: 3) { author { name } }
                     book_series(limit: 1) { position series { name books_count } }
                     cached_tags
@@ -397,6 +400,10 @@ class HardcoverApiClient(
             t.obj()?.get("tag").str()?.let { warnings.add(it) }
         }
 
+        val editionCovers = match["editions"].arr()?.mapNotNull { ed ->
+            ed.obj()?.get("image")?.obj()?.get("url").str()?.takeIf { it.isNotBlank() }
+        }?.distinct().orEmpty()
+
         HardcoverBookDetails(
             hardcoverId = resolvedId,
             title = resolvedTitle,
@@ -414,7 +421,8 @@ class HardcoverApiClient(
             seriesBooksCount = seriesObj?.get("books_count").intVal(),
             moods = moods.distinct().take(10),
             genres = genres.distinct().take(10),
-            contentWarnings = warnings.distinct().take(6)
+            contentWarnings = warnings.distinct().take(6),
+            editionCoverUrls = editionCovers
         )
     }
 
@@ -611,9 +619,17 @@ class HardcoverApiClient(
         }
         val cleanNote = reviewNote?.trim()?.takeIf { it.isNotBlank() }
         val matchedEditionId = resolveBestEditionId(token, bookIdInt, totalPages, isbn13)
+        // Hardcover strictly uses 0.5-star increments (0.5..5.0); e.g. 9.1/10 -> 4.5★
+        val rating5: Float? = rating10?.takeIf { it > 0f }?.let { raw ->
+            (kotlin.math.round((raw / 2f) * 2f) / 2f).coerceIn(0.5f, 5.0f)
+        }
 
-        val declParts = mutableListOf("${'$'}bookId: Int!", "${'$'}statusId: Int!", "${'$'}rating: numeric")
-        val objParts = mutableListOf("book_id: ${'$'}bookId", "status_id: ${'$'}statusId", "rating: ${'$'}rating")
+        val declParts = mutableListOf("${'$'}bookId: Int!", "${'$'}statusId: Int!")
+        val objParts = mutableListOf("book_id: ${'$'}bookId", "status_id: ${'$'}statusId")
+        if (rating5 != null) {
+            declParts.add("${'$'}rating: numeric")
+            objParts.add("rating: ${'$'}rating")
+        }
         if (cleanNote != null) {
             declParts.add("${'$'}review: String")
             objParts.add("review_raw: ${'$'}review")
@@ -636,8 +652,8 @@ class HardcoverApiClient(
         val vars = buildJsonObject {
             put("bookId", bookIdInt)
             put("statusId", statusId)
-            if (rating10 != null && rating10 > 0f) {
-                put("rating", (rating10 / 2f).coerceIn(0.5f, 5.0f))
+            if (rating5 != null) {
+                put("rating", rating5)
             }
             if (cleanNote != null) {
                 put("review", cleanNote)
@@ -646,12 +662,33 @@ class HardcoverApiClient(
                 put("editionId", matchedEditionId)
             }
         }
+        suspend fun applyExplicitRatingUpdate(userBookId: Int?) {
+            if (userBookId == null || rating5 == null) return
+            val updateGql = """
+                mutation UpdateUserBookRating(${'$'}id: Int!, ${'$'}statusId: Int!, ${'$'}rating: numeric) {
+                  update_user_book(id: ${'$'}id, object: {status_id: ${'$'}statusId, rating: ${'$'}rating}) {
+                    id
+                  }
+                }
+            """.trimIndent()
+            val updateVars = buildJsonObject {
+                put("id", userBookId)
+                put("statusId", statusId)
+                put("rating", rating5)
+            }
+            runCatching { executeGraphQl(token, updateGql, updateVars) }
+        }
+
         val data = executeGraphQl(token, gql, vars)
         if (data == null || !lastError.isNullOrBlank()) {
             // Retry simpler insert_user_book signature if review_raw/privacy fields differ in schema
             suspend fun runBasic(includeEdition: Boolean): JsonObject? {
-                val bDecl = mutableListOf("${'$'}bookId: Int!", "${'$'}statusId: Int!", "${'$'}rating: numeric")
-                val bObj = mutableListOf("book_id: ${'$'}bookId", "status_id: ${'$'}statusId", "rating: ${'$'}rating")
+                val bDecl = mutableListOf("${'$'}bookId: Int!", "${'$'}statusId: Int!")
+                val bObj = mutableListOf("book_id: ${'$'}bookId", "status_id: ${'$'}statusId")
+                if (rating5 != null) {
+                    bDecl.add("${'$'}rating: numeric")
+                    bObj.add("rating: ${'$'}rating")
+                }
                 if (includeEdition && matchedEditionId != null) {
                     bDecl.add("${'$'}editionId: Int")
                     bObj.add("edition_id: ${'$'}editionId")
@@ -669,8 +706,8 @@ class HardcoverApiClient(
                 val fallbackVars = buildJsonObject {
                     put("bookId", bookIdInt)
                     put("statusId", statusId)
-                    if (rating10 != null && rating10 > 0f) {
-                        put("rating", (rating10 / 2f).coerceIn(0.5f, 5.0f))
+                    if (rating5 != null) {
+                        put("rating", rating5)
                     }
                     if (includeEdition && matchedEditionId != null) {
                         put("editionId", matchedEditionId)
@@ -685,6 +722,7 @@ class HardcoverApiClient(
             val insertedRetry = retryData?.get("insert_user_book").obj()
             val userBookId = insertedRetry?.get("user_book").obj()?.get("id").intVal()
                 ?: insertedRetry?.get("id").intVal()
+            applyExplicitRatingUpdate(userBookId)
             if (userBookId != null && currentPage != null && currentPage > 0) {
                 syncReadProgress(token, userBookId, currentPage, matchedEditionId)
             }
@@ -693,6 +731,7 @@ class HardcoverApiClient(
         val inserted = data["insert_user_book"].obj()
         val userBookId = inserted?.get("user_book").obj()?.get("id").intVal()
             ?: inserted?.get("id").intVal()
+        applyExplicitRatingUpdate(userBookId)
         if (userBookId != null && currentPage != null && currentPage > 0) {
             syncReadProgress(token, userBookId, currentPage, matchedEditionId)
         }

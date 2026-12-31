@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -40,6 +42,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -55,6 +58,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -182,9 +186,12 @@ fun ApiKeyConfigSheet(
     }
 
     ModalBottomSheet(
+
+        modifier = Modifier.safeSheetInsets(),
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = DarkSurface,
+        containerColor = AmoledBlack,
+        contentColor = TextPrimary,
         dragHandle = null
     ) {
         Column(
@@ -265,7 +272,7 @@ fun ApiKeyConfigSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(DarkSurfaceElevated)
+                    .background(DarkSurface)
                     .border(1.dp, GlassBorder, RoundedCornerShape(12.dp))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -329,8 +336,7 @@ fun ApiKeyConfigSheet(
                 useCustomGeminiModel = currentUseCustomGeminiModel,
                 onSelectPreset = { modelId ->
                     scope.launch {
-                        preferenceManager.updateUseCustomGeminiModel(false)
-                        preferenceManager.updateGeminiModel(modelId)
+                        preferenceManager.selectPresetGeminiModel(modelId)
                     }
                 },
                 onSelectCustomMode = {
@@ -679,7 +685,7 @@ private fun ApiKeyField(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .background(DarkSurfaceElevated)
+                .background(DarkSurface)
                 .border(1.dp, borderColor, RoundedCornerShape(10.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -756,7 +762,7 @@ fun GeminiModelSelectorSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(DarkSurfaceElevated)
+                    .background(DarkSurface)
                     .border(
                         width = 1.dp,
                         color = if (expanded) AccentGold.copy(alpha = 0.7f) else GlassBorder,
@@ -799,7 +805,7 @@ fun GeminiModelSelectorSection(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
                 modifier = Modifier
-                    .background(DarkSurfaceElevated)
+                    .background(DarkSurface)
                     .border(1.dp, GlassBorder, RoundedCornerShape(8.dp))
             ) {
                 DEFAULT_GEMINI_MODELS.forEach { option ->
@@ -872,6 +878,13 @@ fun GeminiModelSelectorSection(
         }
 
         AnimatedVisibility(visible = useCustomGeminiModel) {
+            var draftCustomModel by remember(customGeminiModel) { mutableStateOf(customGeminiModel) }
+            LaunchedEffect(draftCustomModel) {
+                val normalized = draftCustomModel.trim()
+                if (normalized == customGeminiModel.trim()) return@LaunchedEffect
+                kotlinx.coroutines.delay(600L)
+                onCustomModelChange(normalized)
+            }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -882,9 +895,18 @@ fun GeminiModelSelectorSection(
                     color = TextSecondary
                 )
                 OutlinedTextField(
-                    value = customGeminiModel,
-                    onValueChange = { onCustomModelChange(it.trim()) },
+                    value = draftCustomModel,
+                    onValueChange = { draftCustomModel = it },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            val normalized = draftCustomModel.trim()
+                            if (normalized != customGeminiModel.trim()) {
+                                onCustomModelChange(normalized)
+                            }
+                        }
+                    ),
                     placeholder = {
                         Text(
                             text = "e.g. gemini-4-hydrogen",
@@ -901,8 +923,8 @@ fun GeminiModelSelectorSection(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = AccentGold,
                         unfocusedBorderColor = GlassBorder,
-                        focusedContainerColor = DarkSurfaceElevated,
-                        unfocusedContainerColor = DarkSurfaceElevated,
+                        focusedContainerColor = DarkSurface,
+                        unfocusedContainerColor = DarkSurface,
                         cursorColor = AccentGold
                     ),
                     shape = RoundedCornerShape(10.dp),

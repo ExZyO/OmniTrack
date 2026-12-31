@@ -1,5 +1,6 @@
 package com.omnitrack.app.ui.components
 
+import android.util.LruCache
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -17,6 +18,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -30,6 +32,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -49,16 +53,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.memory.MemoryCache
 import coil3.request.allowHardware
 import coil3.request.crossfade
 import coil3.size.Precision
 import coil3.size.Scale
+import coil3.size.Size
 import com.omnitrack.app.data.artwork.LosslessCoverMapper
 import com.omnitrack.app.data.db.dto.MediaCardSummary
 import com.omnitrack.app.data.db.entity.MediaItemEntity
@@ -146,6 +153,73 @@ fun MediaItemEntity.toSummary(): MediaCardSummary = MediaCardSummary(
 val LocalCustomPosterPattern = androidx.compose.runtime.compositionLocalOf { "" }
 val LocalHideUnratedPosterRatings = androidx.compose.runtime.compositionLocalOf { false }
 val LocalHideUserPosterRatings = androidx.compose.runtime.compositionLocalOf { false }
+val LocalAudiobookLinkedMediaIds = androidx.compose.runtime.compositionLocalOf { emptySet<Long>() }
+val LocalShowAudiobookCoverBadge = androidx.compose.runtime.compositionLocalOf { true }
+
+/**
+ * Bounded registry mapping normalized cover URLs to their last decoded grid slot
+ * Coil MemoryCache.Key (keys only, zero Bitmap retention). Lets Detail / Pinch-Zoom
+ * display the already-cached grid image on Frame 0 with zero flash while full-res decodes.
+ */
+object CoverArtworkCacheKeys {
+    private val slotKeys = LruCache<String, MemoryCache.Key>(256)
+
+    fun recordSlotKey(sourceUrl: String?, key: MemoryCache.Key?) {
+        if (key == null) return
+        val norm = CoverGlowCache.normalizeKey(sourceUrl) ?: return
+        slotKeys.put(norm, key)
+    }
+
+    fun getSlotKey(sourceUrl: String?): MemoryCache.Key? {
+        val norm = CoverGlowCache.normalizeKey(sourceUrl) ?: return null
+        return slotKeys.get(norm)
+    }
+}
+
+/**
+ * Full-resolution sharp ImageRequest for Detail headers, poster sheets, and Pinch-Zoom viewers.
+ * - Always resolves full/lossless artwork (preferGridThumbnail = false).
+ * - Uses the grid slot's MemoryCache.Key as placeholder for a zero-flash instant handoff.
+ * - Caps extreme user photos at [maxDimensionPx] (2048px default = 100% native pixels for all
+ *   standard posters; pass 0 for Size.ORIGINAL on deep pinch-zoom).
+ */
+@Composable
+fun rememberFullResCoverRequest(
+    coverUrl: String?,
+    customCoverPath: String? = null,
+    maxDimensionPx: Int = 2048,
+    allowHardware: Boolean? = null
+): ImageRequest? {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val hardware = allowHardware ?: LocalPerformanceSettings.current.hardwareBitmaps
+    val effectiveSource = remember(customCoverPath, coverUrl) {
+        customCoverPath?.takeIf { it.isNotBlank() && it != "NONE" }
+            ?: coverUrl?.takeIf { it.isNotBlank() }
+    }
+    return remember(effectiveSource, maxDimensionPx, hardware) {
+        val src = effectiveSource ?: return@remember null
+        val fullModel: Any = com.omnitrack.app.data.artwork.ArtworkModelResolver.toCoilModel(
+            src,
+            preferGridThumbnail = false
+        ) ?: LosslessCoverMapper.toLosslessUrl(src)
+        val placeholderKey = CoverArtworkCacheKeys.getSlotKey(src)
+        ImageRequest.Builder(context)
+            .data(fullModel)
+            .apply {
+                if (maxDimensionPx > 0) {
+                    size(maxDimensionPx, maxDimensionPx)
+                    scale(Scale.FIT)
+                } else {
+                    size(Size.ORIGINAL)
+                }
+            }
+            .precision(Precision.INEXACT)
+            .placeholderMemoryCacheKey(placeholderKey)
+            .allowHardware(hardware)
+            .crossfade(false)
+            .build()
+    }
+}
 
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.MediaCardLandscapeClearlogoOverlay(
@@ -291,6 +365,7 @@ fun MediaCard(
     onCardLongClick: (() -> Unit)? = null,
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
+    isPinned: Boolean = false,
     cornerRadiusDp: Int = 12,
     isLandscape: Boolean = false,
     hideLabels: Boolean = false,
@@ -308,7 +383,8 @@ fun MediaCard(
     showTypeBadge: Boolean = false,
     showScoreBadge: Boolean = false,
     isDenseGrid: Boolean = false,
-    isDiscoverCard: Boolean = false
+    isDiscoverCard: Boolean = false,
+    preferFullRes: Boolean = false
 ) {
     val perf = LocalPerformanceSettings.current
     val scope = rememberCoroutineScope()
@@ -322,11 +398,16 @@ fun MediaCard(
             com.omnitrack.app.data.poster.CustomPosterUrlResolver.resolveForSummary(item, inheritedPattern, isLandscape)
         } else null
     }
-    var customPosterFailed by remember(customPosterUrl) { mutableStateOf(false) }
+    var customPosterFailed by remember(customPosterUrl) {
+        mutableStateOf(
+            customPosterUrl != null &&
+                com.omnitrack.app.data.network.NetworkClient.isPosterHostPaused(customPosterUrl)
+        )
+    }
 
     // In landscape mode, prioritize bannerUrl (16:9 backdrop) over portrait cover
     // CONTRACT: Manual customBannerPath / customCoverPath strictly takes top priority
-    val downsampleCovers = perf.downsampleGridCovers
+    val downsampleCovers = perf.downsampleGridCovers && !preferFullRes
     val healedCover = if (!isLandscape) {
         com.omnitrack.app.data.artwork.CoverAutoHealManager.rememberHealedCoverUrl(
             url1 = item.customCoverPath,
@@ -388,6 +469,30 @@ fun MediaCard(
         primaryModel
     }
 
+    val glowSourceUrl = remember(
+        isLandscape,
+        healedCover,
+        item.customBannerPath,
+        item.bannerUrl,
+        item.customCoverPath,
+        item.coverUrl
+    ) {
+        if (isLandscape) {
+            item.customBannerPath?.takeIf { it != "NONE" && it.isNotBlank() }
+                ?: item.bannerUrl?.takeIf { it.isNotBlank() }
+                ?: item.coverUrl.takeIf { it.isNotBlank() }
+        } else {
+            healedCover?.takeIf { it.isNotBlank() }
+                ?: item.customCoverPath?.takeIf { it.isNotBlank() }
+                ?: item.coverUrl.takeIf { it.isNotBlank() }
+        }
+    }
+    remember(glowSourceUrl) {
+        CoverGlowCache.warmUp(context)
+        CoverGlowCache.notifyUiActivity()
+        true
+    }
+
     val isInitiallyInLibrary = badgeText == "IN LIBRARY" || (!isDiscoverCard && item.id > 0L)
     var isAddedToLibrary by remember(item.id, badgeText, isDiscoverCard) { mutableStateOf(isInitiallyInLibrary) }
     val isDiscoverAdd = isDiscoverCard && !isInitiallyInLibrary
@@ -402,25 +507,6 @@ fun MediaCard(
     val pillBg = if (showDiscoverCheck) AccentGold.copy(alpha = 0.22f) else AccentGold
 
     val shape = RoundedCornerShape(cornerRadiusDp.dp)
-
-    val cardRequest = remember(activeModel, isLandscape, isDenseGrid, perf.hardwareBitmaps, perf.disableCardAnimations) {
-        if (activeModel == null) null
-        else {
-            val (wPx, hPx) = when {
-                isLandscape -> 800 to 450
-                isDenseGrid -> 380 to 560
-                else -> 600 to 900
-            }
-            ImageRequest.Builder(context)
-                .data(activeModel)
-                .size(wPx, hPx)
-                .scale(Scale.FILL)
-                .precision(Precision.INEXACT)
-                .allowHardware(perf.hardwareBitmaps)
-                .crossfade(!perf.disableCardAnimations)
-                .build()
-        }
-    }
 
     Column(
         modifier = modifier
@@ -511,6 +597,54 @@ fun MediaCard(
                     compact = isLandscape
                 )
             } else {
+              // Tiered slot-sized decode caps: matches actual card dp width so small 3-4 col
+              // grid cards use ~3x less Graphics RAM while keeping crisp detail on large cards.
+              BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val density = LocalDensity.current
+                val cardW = maxWidth
+                val (capW, capH) = when {
+                    isLandscape -> if (cardW < 220.dp) (560 to 315) else (720 to 405)
+                    preferFullRes -> 600 to 900
+                    isDenseGrid || cardW < 120.dp -> 340 to 500
+                    cardW < 175.dp -> 440 to 648
+                    else -> 560 to 824
+                }
+                val slotWPx = if (cardW.value.isFinite()) {
+                    with(density) { cardW.roundToPx() }
+                } else capW
+                val bucketWPx = (((slotWPx + 59) / 60) * 60).coerceIn(240, capW)
+                val bucketHPx = if (isLandscape) bucketWPx * 9 / 16 else (bucketWPx / 0.68f).toInt().coerceAtMost(capH)
+                val slotPlaceholderKey = remember(glowSourceUrl, activeModel) {
+                    CoverArtworkCacheKeys.getSlotKey(glowSourceUrl)
+                }
+                val cardRequest = remember(
+                    activeModel,
+                    bucketWPx,
+                    bucketHPx,
+                    preferFullRes,
+                    slotPlaceholderKey,
+                    perf.hardwareBitmaps,
+                    perf.disableCardAnimations
+                ) {
+                    if (activeModel == null) null
+                    else ImageRequest.Builder(context)
+                        .data(activeModel)
+                        .apply {
+                            if (preferFullRes) {
+                                size(2048, 2048)
+                                scale(Scale.FIT)
+                            } else {
+                                size(bucketWPx, bucketHPx.coerceAtMost(capH))
+                                scale(Scale.FILL)
+                            }
+                        }
+                        .precision(Precision.INEXACT)
+                        .placeholderMemoryCacheKey(slotPlaceholderKey)
+                        .allowHardware(perf.hardwareBitmaps)
+                        .crossfade(slotPlaceholderKey == null && !perf.disableCardAnimations)
+                        .build()
+                }
+                if (cardRequest != null || activeModel != null) {
                 AsyncImage(
                     model = cardRequest ?: activeModel,
                     contentDescription = item.title,
@@ -520,7 +654,9 @@ fun MediaCard(
                     contentScale = ContentScale.Crop,
                     onError = {
                         if (activeModel is String && activeModel.startsWith("http", ignoreCase = true)) {
-                            coverCache?.deleteCover(activeModel)
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                coverCache?.deleteCover(activeModel)
+                            }
                         }
                         if (customPosterUrl != null && !customPosterFailed) {
                             customPosterFailed = true
@@ -560,7 +696,11 @@ fun MediaCard(
                             }
                         }
                     },
-                    onSuccess = {
+                    onSuccess = { state ->
+                        if (!preferFullRes) {
+                            CoverArtworkCacheKeys.recordSlotKey(glowSourceUrl, state.result.memoryCacheKey)
+                        }
+                        CoverGlowCache.enqueuePrecomputeIfMissing(context, glowSourceUrl)
                         if (activeModel is String && activeModel.startsWith("http") &&
                             coverCache != null && !coverCache.hasCachedCoverFast(activeModel)
                         ) {
@@ -571,6 +711,8 @@ fun MediaCard(
                         }
                     }
                 )
+                }
+              }
                 if (isFanficBlurred) {
                     Box(
                         modifier = Modifier
@@ -630,6 +772,26 @@ fun MediaCard(
             )
 
 
+            // Subtle corner headphones indicator for entries with a linked local audiobook (toggleable in Settings)
+            if (LocalShowAudiobookCoverBadge.current && item.id in LocalAudiobookLinkedMediaIds.current) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(if (isDenseGrid) 4.dp else 6.dp)
+                        .size(if (isDenseGrid) 18.dp else 22.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(AmoledBlack.copy(alpha = 0.78f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Headphones,
+                        contentDescription = "Audiobook linked",
+                        tint = AccentGold,
+                        modifier = Modifier.size(if (isDenseGrid) 11.dp else 13.dp)
+                    )
+                }
+            }
+
             // Progress text overlay - positioned neatly at Top-End away from bottom logo
             val progressText = if (showProgressBadge) formatProgress(item) else ""
             if (showProgressBadge && progressText.isNotEmpty() && !(isDenseGrid && displayMode == LibraryDisplayMode.COVER_ONLY_GRID && showScoreBadge)) {
@@ -654,11 +816,40 @@ fun MediaCard(
                 }
             }
 
+            if (isPinned && !isSelectionMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(
+                            end = if (isDenseGrid) 4.dp else 6.dp,
+                            top = if (showProgressBadge && progressText.isNotEmpty()) {
+                                if (isDenseGrid) 22.dp else 28.dp
+                            } else {
+                                if (isDenseGrid) 4.dp else 6.dp
+                            }
+                        )
+                        .clip(CircleShape)
+                        .background(AmoledBlack.copy(alpha = 0.80f))
+                        .padding(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PushPin,
+                        contentDescription = "Pinned",
+                        tint = AccentGold,
+                        modifier = Modifier.size(if (isDenseGrid) 11.dp else 13.dp)
+                    )
+                }
+            }
+
             if (showScoreBadge) {
                 val hideTracker = LocalHideUnratedPosterRatings.current
                 val hideUser = LocalHideUserPosterRatings.current
-                val dispScore = (if (!hideUser) item.userRating?.takeIf { it > 0f } else null)
-                    ?: (if (!hideTracker) item.communityScore?.takeIf { it > 0f } else null)
+                val dispScore = com.omnitrack.app.domain.rules.OmniTrackDisplayRules.resolvePosterRating(
+                    userRating = item.userRating,
+                    trackerRating = item.communityScore,
+                    showUserRatings = !hideUser,
+                    showTrackerRatings = !hideTracker
+                )?.value
                 if (dispScore != null) {
                     val norm = if (dispScore > 10f) dispScore / 10f else dispScore
                     val formatted = String.format(java.util.Locale.US, "%.1f", norm)
@@ -854,7 +1045,8 @@ fun MediaCard(
                     color = TextSecondary,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = 2,
+                    lineHeight = 13.5.sp,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 2.dp)
                 )
@@ -864,7 +1056,8 @@ fun MediaCard(
                     color = TextSecondary,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = 2,
+                    lineHeight = 13.5.sp,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 2.dp)
                 )
@@ -882,7 +1075,8 @@ fun MediaCard(
                     color = TextSecondary,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = 2,
+                    lineHeight = 13.5.sp,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 2.dp)
                 )
@@ -898,7 +1092,8 @@ fun MediaCard(
                     color = TextSecondary,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = 2,
+                    lineHeight = 13.5.sp,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 2.dp)
                 )
@@ -915,7 +1110,8 @@ fun MediaCard(
                     color = TextSecondary,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = 2,
+                    lineHeight = 13.5.sp,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 2.dp)
                 )
@@ -934,13 +1130,15 @@ fun MediaCard(
     isLandscape: Boolean = false,
     hideLabels: Boolean = false,
     badgeText: String? = null,
-    badgeColor: Color = AccentGold
+    badgeColor: Color = AccentGold,
+    isPinned: Boolean = false
 ) {
     MediaCard(
         item = item.toSummary(),
         onCardClick = onCardClick,
         onQuickProgress = onQuickProgress,
         modifier = modifier,
+        isPinned = isPinned,
         cornerRadiusDp = cornerRadiusDp,
         isLandscape = isLandscape,
         hideLabels = hideLabels,

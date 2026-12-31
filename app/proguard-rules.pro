@@ -53,4 +53,26 @@
 -dontwarn coil3.**
 -dontwarn androidx.media3.**
 -dontwarn org.jsoup.**
+-keep class org.apache.commons.compress.** { *; }
+-dontwarn org.apache.commons.compress.**
 -keep class com.omnitrack.app.data.fanfic.** { *; }
+-keep class com.omnitrack.app.data.reader.NativeBookSearchBridge { *; }
+
+# Readium (Phase 0 beta reader): WebView JS bridges + Locator/preferences
+# serialization must survive R8. Keepattributes already declared at top.
+-keep class org.readium.** { *; }
+-keep interface org.readium.** { *; }
+-dontwarn org.readium.**
+
+# Preserve Readium selection JS bridge methods
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Reflective ViewPager2/RecyclerView calls from ReadiumCanvasHost
+# (transitive deps, matched by class name): keep names for R8 release.
+-keep class androidx.viewpager2.widget.ViewPager2 { *; }
+-keep class androidx.recyclerview.widget.RecyclerView { *; }
+-keep interface androidx.recyclerview.widget.RecyclerView$OnChildAttachStateChangeListener { *; }
+-dontwarn androidx.viewpager2.**
+-dontwarn androidx.recyclerview.**
