@@ -67,13 +67,15 @@ class AppUpdateChecker(
             val rawRelease = versionJsonDeferred.await()
             val buildStatus = buildStatusDeferred.await()
 
-            val candidate = when {
-                apiBase != null && rawRelease != null &&
-                    apiBase.apkSha256.isBlank() &&
-                    (rawRelease.version == apiBase.version || rawRelease.versionCode == apiBase.versionCode) ->
-                    apiBase.copy(apkSha256 = rawRelease.apkSha256)
-                apiBase != null -> apiBase
-                else -> rawRelease
+            val downloadableApi = apiBase?.takeIf { isDownloadableApk(it.apkDownloadUrl) }
+        val downloadableRaw = rawRelease?.takeIf { isDownloadableApk(it.apkDownloadUrl) }
+        val candidate = when {
+                downloadableApi != null && downloadableRaw != null &&
+                    downloadableApi.apkSha256.isBlank() &&
+                    (downloadableRaw.version == downloadableApi.version || downloadableRaw.versionCode == downloadableApi.versionCode) ->
+                    downloadableApi.copy(apkSha256 = downloadableRaw.apkSha256)
+                downloadableApi != null -> downloadableApi
+                else -> downloadableRaw
             }
             val isReleaseNewer = candidate != null && isNewerVersion(
                 remoteVersion = candidate.version,
@@ -82,9 +84,10 @@ class AppUpdateChecker(
                 currentCode = currentCode
             )
 
-            val isActivelyBuildingNewer = buildStatus != null &&
+            val hasDownloadableApk = candidate != null && isDownloadableApk(candidate.apkDownloadUrl)
+        val isActivelyBuildingNewer = buildStatus != null &&
                 buildStatus.isBuilding &&
-                (buildStatus.runNumber > currentCode || isReleaseNewer)
+                (isReleaseNewer && hasDownloadableApk)
 
             when {
                 isActivelyBuildingNewer -> {
@@ -108,7 +111,7 @@ class AppUpdateChecker(
                     )
                 }
 
-                candidate != null && isReleaseNewer -> {
+                candidate != null && isReleaseNewer && hasDownloadableApk -> {
                     AppLogger.i("UpdateChecker", "Newer version available: ${candidate.version}")
                     candidate.copy(
                         isNewer = true,
@@ -130,6 +133,17 @@ class AppUpdateChecker(
             AppLogger.e("UpdateChecker", "Failed to check for updates: ${e.message}", e)
             null
         }
+    }
+
+    private fun isDownloadableApk(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return false
+        val path = trimmed.substringBefore("?").substringBefore("#")
+        if (!path.endsWith(".apk", ignoreCase = true)) return false
+        return runCatching {
+            val request = Request.Builder().url(trimmed).head().build()
+            client.newCall(request).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
     }
 
     suspend fun fetchBuildStatus(): GithubBuildStatus? = withContext(Dispatchers.IO) {

@@ -185,6 +185,9 @@ android {
                 )
                 it.systemProperty("robolectric.graphicsMode", "NATIVE")
                 it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
+            // Maven Central rate-limits (HTTP 429) Robolectric runtime downloads on CI; use Google mirror.
+            it.systemProperty("robolectric.dependency.repo.id", "google-maven-central-mirror")
+            it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
                 it.maxHeapSize = "3g"
                 if (project.hasProperty("excludeVisualUiTests")) {
                     it.exclude("**/Wave*VisualTest*")
