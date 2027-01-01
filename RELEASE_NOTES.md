@@ -2,6 +2,15 @@
 
 **Built-in Ebook Reader (Native & Readium mode), Built-in Audiobook Player, Moon+ Reader Pro sync, External Readers / Local EPUB library, Nuvio quick-launch, and Chimanew integration** are **Beta / Experimental** features. Because they rely on third-party apps, local device storage access, and external backup formats that vary across devices and app versions, they **may not work as expected and may be buggy**. **Moon+ Reader Pro sync may be removed in the future, though importing will remain.** Please create a full `.omnibk` backup before enabling them and **use them at your own risk**.
 
+## What's New in OmniTrack v1.2.5
+
+### Backup reliability
+
+- Backup exports are now fully verified before and after saving, so truncated or corrupt files are caught immediately.
+- Restoring a damaged backup now salvages your library, settings and credentials when possible, skipping only corrupt artwork.
+- Corrupt or incomplete backups show a clear error instead of a raw ZIP/ZLIB message, and your existing library is left untouched.
+- Overwriting an existing backup file now truncates correctly.
+
 ## What's New in OmniTrack v1.2.4
 
 ### Discover, Details & Metadata Edits
