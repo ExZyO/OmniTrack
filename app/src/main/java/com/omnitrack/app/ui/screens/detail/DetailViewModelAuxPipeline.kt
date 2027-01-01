@@ -2,6 +2,7 @@ package com.omnitrack.app.ui.screens.detail
 
 import androidx.lifecycle.viewModelScope
 import com.omnitrack.app.data.db.entity.MediaItemEntity
+import com.omnitrack.app.data.db.entity.isCustomOnlyEntry
 import com.omnitrack.app.data.enrichment.EnrichmentRepository
 import com.omnitrack.app.data.model.BookDetailMeta
 import com.omnitrack.app.data.model.ComicDetailMeta
@@ -114,7 +115,7 @@ internal fun DetailViewModel.quickHasAuxCacheForPreview(
 }
 
 internal fun DetailViewModel.loadRecommendationsAndReviews(item: MediaItemEntity, force: Boolean = false) {
-    if (item.isCustomEntry && !force) {
+    if (item.isCustomOnlyEntry() && !force) {
         if (item.mediaType == MediaType.NOVEL || item.mediaType == MediaType.MANGA) {
             populateLocalCustomSeries(item)
         }
@@ -279,6 +280,7 @@ internal fun DetailViewModel.loadRecommendationsAndReviews(item: MediaItemEntity
             val resolvedEngForLibrary = _englishTitle.value?.trim()?.takeIf { it.isNotBlank() }
             val resolvedRomajiForLibrary = _romajiTitle.value?.trim()
             val shouldUpdateLibraryTitle =
+                !item.isCustomEntry &&
                 _preferredTitleLanguage.value == PreferredTitleLanguage.ENGLISH &&
                     resolvedEngForLibrary != null &&
                     !item.title.equals(resolvedEngForLibrary, ignoreCase = true) &&
@@ -295,8 +297,12 @@ internal fun DetailViewModel.loadRecommendationsAndReviews(item: MediaItemEntity
                         aliasCandidate,
                         latest.title
                     )
+                    // Re-check protection on the fresh row: shouldUpdateLibraryTitle
+                    // was computed from the item captured when aux loading started,
+                    // which may predate a title edit that turned protection on.
                     val nextTitle = if (
                         shouldUpdateLibraryTitle &&
+                        !latest.isCustomEntry &&
                         resolvedEngForLibrary != null &&
                         !latest.title.equals(resolvedEngForLibrary, ignoreCase = true)
                     ) {

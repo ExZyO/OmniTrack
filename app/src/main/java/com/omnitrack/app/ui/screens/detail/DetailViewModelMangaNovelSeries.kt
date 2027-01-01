@@ -2,6 +2,7 @@ package com.omnitrack.app.ui.screens.detail
 
 import androidx.lifecycle.viewModelScope
 import com.omnitrack.app.data.db.entity.MediaItemEntity
+import com.omnitrack.app.data.db.entity.isCustomOnlyEntry
 import com.omnitrack.app.data.model.MediaEpisode
 import com.omnitrack.app.data.model.MediaSeason
 import com.omnitrack.app.data.model.MediaType
@@ -117,7 +118,7 @@ internal fun DetailViewModel.launchLocalEpubChapterTitlesOverlay(item: MediaItem
 
 internal fun DetailViewModel.launchMangaSeriesFetch(item: MediaItemEntity, allowCustomOnline: Boolean = false) {
     val seriesGen = activeTransitionGen
-    if (item.isCustomEntry && !allowCustomOnline) {
+    if (item.isCustomOnlyEntry() && !allowCustomOnline) {
         populateLocalCustomSeries(item)
         markTransitionSeriesReady(seriesGen)
         return
@@ -252,7 +253,7 @@ internal fun DetailViewModel.launchMangaSeriesFetch(item: MediaItemEntity, allow
 
 internal fun DetailViewModel.launchNovelSeriesFetch(item: MediaItemEntity, allowCustomOnline: Boolean = false) {
     val seriesGen = activeTransitionGen
-    if (item.isCustomEntry && !allowCustomOnline) {
+    if (item.isCustomOnlyEntry() && !allowCustomOnline) {
         populateLocalCustomSeries(item)
         markTransitionSeriesReady(seriesGen)
         return
@@ -490,7 +491,13 @@ internal fun DetailViewModel.launchNovelSeriesFetch(item: MediaItemEntity, allow
             if (item.id > 0L) {
                 val latest = repository.getMediaById(item.id).firstOrNull()
                 if (latest != null) {
+                    // Await persisted lock set (cold-start hydration race, as in enrichment).
+                    val manualTotalIds = (preferenceManager
+                        ?: runCatching { com.omnitrack.app.OmniTrackApplication.instance.preferenceManager }.getOrNull())
+                        ?.manualTotalProgressIds?.firstOrNull()
+                        ?: PreferenceManager.cachedManualTotalProgressIds
                     val nextTotal = when {
+                        latest.id in manualTotalIds -> latest.totalProgress
                         latest.totalProgress == null || latest.totalProgress == 0.0 -> content.totalCount?.toDouble()
                         !content.isLightNovel && (content.totalCount ?: 0) > latest.totalProgress.toInt() -> content.totalCount?.toDouble()
                         else -> latest.totalProgress

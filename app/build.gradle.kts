@@ -34,7 +34,7 @@ android {
 
     val buildNumber = providers.gradleProperty("buildNumber").orNull
 val buildVersionCode = project.findProperty("versionCode")?.toString()?.toIntOrNull() ?: 1
-    val buildVersionName = project.findProperty("versionName")?.toString() ?: "1.2.0"
+    val buildVersionName = project.findProperty("versionName")?.toString() ?: "1.2.4"
     val abiMode = project.findProperty("abiMode")?.toString()?.lowercase() ?: "default"
 
     defaultConfig {

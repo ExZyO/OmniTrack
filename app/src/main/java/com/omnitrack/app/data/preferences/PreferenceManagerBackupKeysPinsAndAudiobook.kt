@@ -254,12 +254,14 @@ internal fun PreferenceManager.buildPerEntryProgressUnitsFlow(): Flow<Map<Long, 
     .catch { if (it is IOException || it is ClassCastException) emit(emptyPreferences()) else throw it }
     .map { prefs ->
         val raw = prefs[PreferencesKeys.PER_ENTRY_PROGRESS_UNIT_JSON]
-        if (raw.isNullOrBlank()) emptyMap()
+        val parsed = if (raw.isNullOrBlank()) emptyMap()
         else runCatching {
             prefJson.decodeFromString<Map<String, String>>(raw)
                 .mapNotNull { (k, v) -> k.toLongOrNull()?.let { id -> id to v } }
                 .toMap()
         }.getOrDefault(emptyMap())
+        PreferenceManager.cachedPerEntryProgressUnits = parsed
+        parsed
     }
 
 internal suspend fun PreferenceManager.setEntryProgressUnitImpl(mediaId: Long, unit: String) {
@@ -271,6 +273,8 @@ internal suspend fun PreferenceManager.setEntryProgressUnitImpl(mediaId: Long, u
         }.orEmpty().toMutableMap()
         existing[mediaId.toString()] = norm
         prefs[PreferencesKeys.PER_ENTRY_PROGRESS_UNIT_JSON] = prefJson.encodeToString(existing)
+        PreferenceManager.cachedPerEntryProgressUnits =
+            PreferenceManager.cachedPerEntryProgressUnits + (mediaId to norm)
     }
 }
 
